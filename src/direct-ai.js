@@ -1,10 +1,13 @@
 /**
- * Nurpii Mobile Direct-AI Client (Zero-Laptop Architecture)
- * Calls Gemini, Groq, OpenRouter, or any OpenAI-compatible API directly from the phone.
+ * Nurpii Mobile Direct-AI Client (Zero-Laptop Architecture, v1.2.0)
+ * - Calls Gemini 3.5 Flash Lite, Groq, OpenRouter, or OpenAI-compatible APIs directly from the phone.
+ * - Synthesizes realistic, cinematic Jarvis-style neural voice via Gemini 3.8 Flash Lite TTS.
  * Inside Capacitor Android APK, `CapacitorHttp` automatically handles CORS-free native requests.
  */
 
 const DEFAULT_TIMEOUT_MS = 30000;
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const FALLBACK_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 
 export function redactSecrets(text, apiKey = '') {
   let out = String(text || '');
@@ -12,6 +15,7 @@ export function redactSecrets(text, apiKey = '') {
     out = out.split(apiKey).join('[REDACTED]');
   }
   return out
+    .replace(/AQ\.[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
     .replace(/AIza[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
     .replace(/sk-[0-9A-Za-z\-_]{12,}/g, '[REDACTED]')
     .replace(/gsk_[0-9A-Za-z\-_]{12,}/g, '[REDACTED]')
@@ -66,8 +70,11 @@ function normalizeBaseUrl(provider, apiBaseUrl) {
 
 function defaultModelFor(provider, model) {
   const clean = String(model || '').trim();
+  if (provider === 'gemini') {
+    if (!clean || /^gemini-2\.5-flash$/i.test(clean)) return 'gemini-3.5-flash-lite';
+    return clean;
+  }
   if (clean) return clean;
-  if (provider === 'gemini') return 'gemini-2.5-flash';
   if (provider === 'groq') return 'llama-3.3-70b-versatile';
   if (provider === 'openrouter') return 'deepseek/deepseek-chat-v3-0324:free';
   return 'deepseek-chat';
@@ -244,4 +251,82 @@ export async function callDirectAI({
       : redactSecrets(err?.message || 'Gagal menghubungi server AI langsung dari HP.', cleanKey);
     return { ok: false, error: msg };
   }
+}
+
+/**
+ * Synthesize realistic Jarvis-like neural voice via Gemini Native TTS directly from the phone.
+ * Returns { ok: true, mimeType, base64, model } or { ok: false, error }.
+ */
+export async function synthesizeJarvisVoice({
+  apiKey,
+  text,
+  voiceName = 'Charon',
+  ttsModel = DEFAULT_TTS_MODEL,
+  language = 'id-ID',
+  apiBaseUrl = 'https://generativelanguage.googleapis.com/v1beta',
+  timeoutMs = 22000
+}) {
+  const cleanKey = String(apiKey || '').trim();
+  const cleanText = String(text || '').trim().slice(0, 700);
+  if (!cleanKey) return { ok: false, error: 'API key Gemini belum diisi.' };
+  if (!cleanText) return { ok: false, error: 'Teks kosong.' };
+
+  const base = normalizeBaseUrl('gemini', apiBaseUrl);
+  const langLabel = String(language || 'id-ID').toLowerCase().startsWith('en') ? 'English' : 'Indonesian';
+  const directorPrompt =
+    `Speak the following line in a calm, deep, composed, intelligent, futuristic AI butler tone like J.A.R.V.I.S. — ` +
+    `natural ${langLabel} pronunciation, smooth warm cadence, never robotic:\n${cleanText}`;
+
+  const modelsToTry = [String(ttsModel || DEFAULT_TTS_MODEL).trim(), FALLBACK_TTS_MODEL]
+    .filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+
+  let lastError = 'Gagal menghasilkan suara AI.';
+
+  for (const model of modelsToTry) {
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+    const payload = {
+      contents: [{ parts: [{ text: directorPrompt }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: voiceName || 'Charon' }
+          }
+        }
+      }
+    };
+
+    try {
+      const res = await fetchJsonWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        },
+        timeoutMs
+      );
+      if (!res.ok) {
+        const errMsg = res.data?.error?.message || `HTTP ${res.status}`;
+        lastError = redactSecrets(errMsg, cleanKey);
+        continue;
+      }
+
+      const parts = res.data?.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p) => p?.inlineData?.data);
+      if (audioPart && audioPart.inlineData.data) {
+        return {
+          ok: true,
+          mimeType: audioPart.inlineData.mimeType || 'audio/wav',
+          base64: audioPart.inlineData.data,
+          model
+        };
+      }
+      lastError = 'Model TTS tidak mengembalikan data audio.';
+    } catch (err) {
+      lastError = redactSecrets(err?.message || 'Koneksi TTS gagal.', cleanKey);
+    }
+  }
+
+  return { ok: false, error: lastError };
 }

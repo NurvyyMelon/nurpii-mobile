@@ -14,9 +14,9 @@ import { DEFAULT_SETTINGS, PROVIDER_PRESETS } from '../src/contracts.js';
 import { createStore } from '../src/storage.js';
 import { executeTool } from '../src/tools.js';
 import { createBrain } from '../src/brain.js';
-import { callDirectAI, redactSecrets } from '../src/direct-ai.js';
+import { callDirectAI, synthesizeJarvisVoice, redactSecrets } from '../src/direct-ai.js';
 import { isNativeAndroid, syncNativeAlarms } from '../src/native-bridge.js';
-import { createVoiceEngine } from '../src/voice.js';
+import { createVoiceEngine, wrapPcmAsWav } from '../src/voice.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -77,14 +77,14 @@ test('Direct AI calls Gemini endpoint directly (no /api/chat proxy) and supports
     const res = await callDirectAI({
       provider: 'gemini',
       apiKey: 'AIzaSyFakeTestKey1234567890',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       systemPrompt: 'Kamu Nurpii',
       messages: [{ role: 'user', content: 'Ini foto apa?' }],
       imageDataUrl: 'data:image/jpeg;base64,AAAA'
     });
 
     assert.equal(res.ok, true);
-    assert.match(calledUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.match(calledUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
     assert.equal(calledBody.contents[0].parts[1].inlineData.mimeType, 'image/jpeg');
     assert.match(res.reply, /kucing lucu/);
   } finally {
@@ -132,12 +132,66 @@ test('Direct AI calls Groq/OpenAI-compat directly and executes returned JSON too
   }
 });
 
-test('Secret redaction strips Gemini, OpenAI, Groq keys and Bearer tokens', () => {
-  const sample = 'Error AIzaSySecretKey1234567890123 and gsk_secret1234567890 and Bearer tok_1234567890123';
+test('Secret redaction strips AQ., Gemini, OpenAI, Groq keys and Bearer tokens', () => {
+  const sample = 'Error AQ.Ab8FakeTestSecretKey1234567890 and AIzaSySecretKey1234567890123 and gsk_secret1234567890 and Bearer tok_1234567890123';
   const clean = redactSecrets(sample);
+  assert.doesNotMatch(clean, /AQ\.Ab8/);
   assert.doesNotMatch(clean, /AIzaSy/);
   assert.doesNotMatch(clean, /gsk_/);
   assert.doesNotMatch(clean, /tok_123456/);
+});
+
+test('Store auto-migrates retired gemini-2.5-flash and strips apiKey on exportJson', () => {
+  const mem = makeMemoryStorage();
+  mem.setItem(
+    'nurpii_mobile_state_v1',
+    JSON.stringify({
+      settings: { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: 'AQ.FakeSecretKey1234567890' }
+    })
+  );
+  const store = createStore({ storage: mem });
+  assert.equal(store.getState().settings.model, 'gemini-3.5-flash-lite');
+
+  const exported = JSON.parse(store.exportJson());
+  assert.equal(exported.settings.apiKey, '');
+});
+
+test('Jarvis Neural TTS calls gemini-3.8-flash-lite-tts with Charon and wrapPcmAsWav creates valid WAV', async () => {
+  let reqUrl = '';
+  let reqBody = null;
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      reqUrl = String(url);
+      reqBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }] } }
+            ]
+          })
+      };
+    };
+
+    const tts = await synthesizeJarvisVoice({
+      apiKey: 'AQ.FakeTestKey1234567890',
+      text: 'Halo Bos, sistem siap.',
+      voiceName: 'Charon'
+    });
+    assert.equal(tts.ok, true);
+    assert.match(reqUrl, /gemini-3\.8-flash-lite-tts:generateContent/);
+    assert.equal(reqBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
+
+    const wav = wrapPcmAsWav(new Uint8Array([0, 0, 1, 0]), 24000, 1);
+    assert.equal(Buffer.from(wav.subarray(0, 4)).toString('ascii'), 'RIFF');
+    assert.equal(Buffer.from(wav.subarray(8, 12)).toString('ascii'), 'WAVE');
+    assert.equal(wav.byteLength, 48);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('Native Android bridge safely no-ops outside Capacitor and schedules timers/reminders when mocked', async () => {

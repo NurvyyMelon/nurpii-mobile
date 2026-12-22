@@ -1,6 +1,6 @@
 {
   "name": "nurpii-mobile",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Nurpii Mobile — Standalone Android APK & PWA AI Assistant (tanpa perlu laptop nyala)",

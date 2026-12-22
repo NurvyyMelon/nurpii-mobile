@@ -164,6 +164,7 @@ function boot() {
     settingsModal: $('settings-modal'),
     btnSettingsClose: $('btn-settings-close'),
     settingsForm: $('settings-form'),
+    btnTestVoice: $('btn-test-voice'),
     btnExportData: $('btn-export-data'),
     btnImportData: $('btn-import-data'),
     importFileInput: $('import-file-input'),
@@ -912,6 +913,23 @@ function boot() {
   dom.btnSettings?.addEventListener('click', openSettings);
   dom.btnSettingsClose?.addEventListener('click', closeSettings);
   dom.settingsForm?.addEventListener('submit', saveSettingsFromForm);
+
+  dom.btnTestVoice?.addEventListener('click', async () => {
+    if (!dom.settingsForm) return;
+    const tempPatch = {
+      voiceEnabled: true,
+      ttsEngine: dom.settingsForm.elements.namedItem('ttsEngine')?.value || 'gemini_jarvis',
+      jarvisVoice: dom.settingsForm.elements.namedItem('jarvisVoice')?.value || 'Charon',
+      provider: dom.settingsForm.elements.namedItem('provider')?.value || store.getState().settings.provider,
+      apiKey: String(dom.settingsForm.elements.namedItem('apiKey')?.value || '').trim(),
+      apiBaseUrl: String(dom.settingsForm.elements.namedItem('apiBaseUrl')?.value || '').trim(),
+      language: dom.settingsForm.elements.namedItem('language')?.value || 'id-ID'
+    };
+    store.updateSettings(tempPatch);
+    showToast('Memutar sampel suara Nurpii…');
+    const userName = dom.settingsForm.elements.namedItem('userName')?.value?.trim() || 'Bos';
+    await voice.speak(`Selamat datang kembali, ${userName}. Seluruh sistem Nurpii aktif dan siap menerima perintah.`);
+  });
 
   dom.btnExportData?.addEventListener('click', () => {
     const json = store.exportJson();

@@ -211,6 +211,10 @@ function normalizeState(raw) {
     ...base.settings,
     ...sanitizeSettings(raw.settings)
   };
+  // Auto-migrate retired Gemini 2.5 Flash model to active Gemini 3.5 Flash Lite
+  if (state.settings.provider === 'gemini' && /^gemini-2\.5-flash$/i.test(state.settings.model || '')) {
+    state.settings.model = 'gemini-3.5-flash-lite';
+  }
   state.expenses = sanitizeCollection(raw.expenses, sanitizeExpense);
   state.reminders = sanitizeCollection(raw.reminders, sanitizeReminder);
   state.notes = sanitizeCollection(raw.notes, sanitizeNote);
@@ -385,7 +389,11 @@ export function createStore(options = {}) {
   }
 
   function exportJson() {
-    return JSON.stringify(state, null, 2);
+    const safeCopy = clone(state);
+    if (safeCopy && safeCopy.settings) {
+      safeCopy.settings.apiKey = '';
+    }
+    return JSON.stringify(safeCopy, null, 2);
   }
 
   function importJson(raw) {

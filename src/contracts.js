@@ -1,5 +1,5 @@
 /**
- * Nurpii Mobile Standalone Contracts — Single Source of Truth
+ * Nurpii Mobile Standalone Contracts — Single Source of Truth (v1.2.0)
  * Designed to run 100% standalone on Android APK (Capacitor) or static PWA without a laptop.
  */
 
@@ -41,9 +41,9 @@ export const PROVIDER_PRESETS = Object.freeze({
     model: ''
   },
   gemini: {
-    label: 'Google Gemini (Direct dari HP)',
+    label: 'Google Gemini 3.5 Flash Lite (Direct dari HP)',
     apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash'
+    model: 'gemini-3.5-flash-lite'
   },
   groq: {
     label: 'Groq Cloud (Super Cepat, Direct)',
@@ -62,10 +62,21 @@ export const PROVIDER_PRESETS = Object.freeze({
   }
 });
 
+export const JARVIS_VOICES = Object.freeze([
+  { id: 'Charon', label: 'Charon — Jarvis (Tenang, Dalam & Berwibawa)' },
+  { id: 'Orus', label: 'Orus — Tegas & Presisi' },
+  { id: 'Fenrir', label: 'Fenrir — Berat & Sinematik' },
+  { id: 'Alnilam', label: 'Alnilam — Ramah & Natural' },
+  { id: 'Puck', label: 'Puck — Cepat & Enerjik' }
+]);
+
 export const DEFAULT_SETTINGS = Object.freeze({
   userName: 'Bos',
   language: 'id-ID',
   voiceEnabled: true,
+  ttsEngine: 'gemini_jarvis', // 'gemini_jarvis' | 'native'
+  jarvisVoice: 'Charon',
+  ttsModel: 'gemini-3.8-flash-lite-tts',
   wakeWordEnabled: false,
   wakeWord: 'nurpii',
   speechRate: 1.04,
@@ -79,7 +90,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   provider: 'local', // 'local' | 'gemini' | 'groq' | 'openrouter' | 'openai_compat'
   apiKey: '',
   apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-  model: 'gemini-2.5-flash'
+  model: 'gemini-3.5-flash-lite'
 });
 
 export function createInitialState() {
@@ -93,7 +104,7 @@ export function createInitialState() {
       {
         id: 'welcome-1',
         role: 'assistant',
-        text: 'Halo Bos! Nurpii Mobile sudah online langsung di HP-mu — tanpa perlu laptop nyala. Ketuk inti di tengah atau ketik perintah untuk catat pengeluaran, pasang timer/pengingat native, simpan catatan, briefing harian, atau hubungkan API key AI langsung di Pengaturan.',
+        text: 'Halo Bos! Nurpii sudah siap — tanpa perlu laptop nyala. Ketuk inti di tengah atau ketik perintah. Masukkan API key Gemini di Pengaturan untuk otak Gemini 3.5 Flash Lite + suara AI ala Jarvis.',
         createdAt: new Date().toISOString(),
         toolUsed: null
       }

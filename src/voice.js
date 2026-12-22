@@ -1,10 +1,12 @@
 /**
- * Nurpii Mobile Voice & Audio Engine — Dual Native Android (Capacitor) + Web Speech API.
- * On Android APK: uses real native `SpeechRecognition` & `TextToSpeech` Capacitor plugins
- * (because Android System WebView lacks Web Speech API).
- * On Web/PWA: falls back seamlessly to browser `SpeechRecognition` & `speechSynthesis`.
+ * Nurpii Mobile Voice & Audio Engine (v1.2.0)
+ * - Jarvis Neural Voice via Gemini 3.8 Flash Lite TTS (Web Audio API playback with live Orb waveform sync!)
+ * - Native Android SpeechRecognition & TextToSpeech Capacitor plugins (fallback when offline/local)
+ * - Web Speech API fallback for standard Chrome/Safari PWA
  * Zero uncaught throws; safe in Node.js for unit tests.
  */
+
+import { synthesizeJarvisVoice } from './direct-ai.js';
 
 const WAKE_VARIANTS = [
   'nurpii', 'nurpi', 'nurpy', 'nurphi', 'nerpi', 'norpi',
@@ -51,6 +53,70 @@ export function stripMarkdown(text) {
     .trim();
 }
 
+function base64ToUint8Array(base64) {
+  const clean = String(base64 || '').replace(/\s+/g, '');
+  if (typeof atob === 'function') {
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(clean, 'base64'));
+  }
+  return new Uint8Array(0);
+}
+
+function uint8ArrayToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/**
+ * Wraps raw signed 16-bit PCM (audio/L16) into a standard RIFF WAV container.
+ */
+export function wrapPcmAsWav(pcmBytes, sampleRate = 24000, channels = 1) {
+  const dataSize = pcmBytes.byteLength;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+  const writeStr = (off, s) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+  new Uint8Array(buf, 44).set(pcmBytes);
+  return new Uint8Array(buf);
+}
+
+function toPlayableWavBytes(mimeType, base64) {
+  const rawBytes = base64ToUint8Array(base64);
+  const mime = String(mimeType || '').toLowerCase();
+  if (mime.includes('l16') || mime.includes('pcm')) {
+    const rateMatch = mime.match(/rate=(\d+)/);
+    const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+    return { bytes: wrapPcmAsWav(rawBytes, Number.isFinite(rate) ? rate : 24000), mime: 'audio/wav' };
+  }
+  return { bytes: rawBytes, mime: mime || 'audio/wav' };
+}
+
 function findWakeWord(text, customWakeWord) {
   const norm = normalizeSpeech(text);
   if (!norm) return null;
@@ -94,6 +160,12 @@ export function createVoiceEngine(options = {}) {
   let wakeActive = false;
   let cachedNativeTtsLang = null;
   let syntheticLevelTimer = null;
+  let speakSeq = 0;
+
+  // Active neural audio playback refs
+  let activeAudioSource = null;
+  let activeHtmlAudio = null;
+  let playbackLevelFrame = 0;
 
   const setState = (next) => {
     if (state !== next) {
@@ -103,8 +175,6 @@ export function createVoiceEngine(options = {}) {
   };
 
   /* --------------------------- Synthetic Pulse --------------------------- */
-  // Used during native Android STT/TTS so the Orb animates smoothly without
-  // opening a conflicting second AudioRecord stream on Xiaomi/Android hardware.
   function startSyntheticLevel(intensity = 0.42) {
     stopSyntheticLevel();
     let phase = 0;
@@ -123,7 +193,7 @@ export function createVoiceEngine(options = {}) {
     emit(onAudioLevel, 0);
   }
 
-  /* --------------------------- Web Audio Chimes -------------------------- */
+  /* --------------------------- Web Audio Engine -------------------------- */
   let audioCtx = null;
   let micStream = null;
   let levelSource = null;
@@ -182,7 +252,7 @@ export function createVoiceEngine(options = {}) {
   }
 
   async function startWebLevelMeter() {
-    if (nativeStt()) return; // Never conflict with Android SpeechRecognizer hardware mic
+    if (nativeStt()) return;
     const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
     const ctx = ensureAudioCtx();
     if (!ctx || !media || typeof media.getUserMedia !== 'function') return;
@@ -221,6 +291,113 @@ export function createVoiceEngine(options = {}) {
     }
   }
 
+  function stopNeuralPlayback() {
+    if (playbackLevelFrame && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(playbackLevelFrame);
+      playbackLevelFrame = 0;
+    }
+    if (activeAudioSource) {
+      attempt(() => { activeAudioSource.onended = null; activeAudioSource.stop(); activeAudioSource.disconnect(); });
+      activeAudioSource = null;
+    }
+    if (activeHtmlAudio) {
+      attempt(() => { activeHtmlAudio.pause(); activeHtmlAudio.src = ''; });
+      activeHtmlAudio = null;
+    }
+    emit(onAudioLevel, 0);
+  }
+
+  async function playNeuralAudio(mimeType, base64, mySeq, rate = 1.0) {
+    const { bytes, mime } = toPlayableWavBytes(mimeType, base64);
+    if (!bytes.byteLength) return false;
+
+    const ctx = ensureAudioCtx();
+    if (ctx && typeof ctx.decodeAudioData === 'function') {
+      try {
+        if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+        const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const decoded = await ctx.decodeAudioData(copy);
+        if (destroyed || mySeq !== speakSeq) return true;
+
+        return await new Promise((resolve) => {
+          const src = ctx.createBufferSource();
+          src.buffer = decoded;
+          src.playbackRate.value = clamp(rate, 0.75, 1.35);
+
+          // Live AnalyserNode drives real-time Orb waveform to Jarvis's actual voice!
+          const playAnalyser = ctx.createAnalyser();
+          playAnalyser.fftSize = 512;
+          const data = new Uint8Array(playAnalyser.fftSize);
+
+          src.connect(playAnalyser);
+          playAnalyser.connect(ctx.destination);
+          activeAudioSource = src;
+
+          let smooth = 0;
+          const tick = () => {
+            if (activeAudioSource !== src) return;
+            playAnalyser.getByteTimeDomainData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) {
+              const sample = (data[i] - 128) / 128;
+              sum += sample * sample;
+            }
+            const rms = Math.sqrt(sum / data.length);
+            const target = clamp(rms * 4.2, 0.05, 1);
+            smooth += (target - smooth) * 0.38;
+            emit(onAudioLevel, Number(smooth.toFixed(3)));
+            if (typeof requestAnimationFrame === 'function') {
+              playbackLevelFrame = requestAnimationFrame(tick);
+            }
+          };
+
+          const finish = () => {
+            if (activeAudioSource === src) activeAudioSource = null;
+            if (playbackLevelFrame && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(playbackLevelFrame);
+              playbackLevelFrame = 0;
+            }
+            emit(onAudioLevel, 0);
+            resolve(true);
+          };
+
+          src.onended = finish;
+          setState('speaking');
+          src.start(0);
+          tick();
+        });
+      } catch {
+        /* fall through to HTMLAudioElement */
+      }
+    }
+
+    // Fallback: HTML5 Audio element (works even when WebAudio decode fails)
+    if (typeof Audio === 'function') {
+      return await new Promise((resolve) => {
+        try {
+          const audio = new Audio(`data:${mime};base64,${uint8ArrayToBase64(bytes)}`);
+          audio.playbackRate = clamp(rate, 0.75, 1.35);
+          activeHtmlAudio = audio;
+          const finish = (ok) => {
+            if (activeHtmlAudio === audio) activeHtmlAudio = null;
+            stopSyntheticLevel();
+            resolve(ok);
+          };
+          audio.onended = () => finish(true);
+          audio.onerror = () => finish(false);
+          setState('speaking');
+          startSyntheticLevel(0.55);
+          const p = audio.play();
+          if (p && typeof p.catch === 'function') p.catch(() => finish(false));
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+
+    return false;
+  }
+
   /* ------------------------------ Native STT ----------------------------- */
   async function startNativeListening() {
     const sr = nativeStt();
@@ -248,7 +425,6 @@ export function createVoiceEngine(options = {}) {
 
       const s = settings();
       const lang = s.language || 'id-ID';
-      // Run single-utterance mode (partialResults: false, popup: false) for maximum Android reliability.
       sr.start({
         language: lang,
         maxResults: 3,
@@ -262,18 +438,15 @@ export function createVoiceEngine(options = {}) {
           setState('idle');
           const matches = Array.isArray(res?.matches) ? res.matches : [];
           const best = String(matches[0] || '').trim();
-          if (best) {
-            emit(onTranscript, best, true);
-          } else {
-            emit(onError, MSG.noSpeech);
-          }
+          if (best) emit(onTranscript, best, true);
+          else emit(onError, MSG.noSpeech);
         })
         .catch((err) => {
           const wasListening = listening;
           listening = false;
           stopSyntheticLevel();
           setState('idle');
-          if (!wasListening) return; // User manually cancelled
+          if (!wasListening) return;
           const raw = String(err?.message || err || '').toLowerCase();
           if (raw.includes('permission')) emit(onError, MSG.perm);
           else if (raw.includes('network')) emit(onError, MSG.network);
@@ -310,9 +483,7 @@ export function createVoiceEngine(options = {}) {
     if (listening) return true;
     stopSpeaking();
 
-    if (nativeStt()) {
-      return startNativeListening();
-    }
+    if (nativeStt()) return startNativeListening();
 
     const Ctor = webSttCtor();
     if (!Ctor) {
@@ -384,9 +555,7 @@ export function createVoiceEngine(options = {}) {
     stopSyntheticLevel();
     stopWebLevelMeter();
     const sr = nativeStt();
-    if (sr) {
-      attempt(() => { const p = sr.stop(); if (p && p.catch) p.catch(() => {}); });
-    }
+    if (sr) attempt(() => { const p = sr.stop(); if (p && p.catch) p.catch(() => {}); });
     if (activeWebRec) {
       releaseRec(activeWebRec);
       activeWebRec = null;
@@ -396,10 +565,7 @@ export function createVoiceEngine(options = {}) {
 
   /* ------------------------------ Wake Word ------------------------------ */
   async function startWakeWordMode() {
-    if (destroyed) return false;
-    // Continuous background wake-word via Web Speech is browser-only; on Android APK
-    // users tap the Orb/Mic directly to keep battery & mic clean.
-    if (nativeStt()) return false;
+    if (destroyed || nativeStt()) return false;
     const Ctor = webSttCtor();
     if (!Ctor) return false;
     wakeActive = true;
@@ -451,7 +617,7 @@ export function createVoiceEngine(options = {}) {
     }
   }
 
-  /* --------------------------- Native & Web TTS -------------------------- */
+  /* --------------------- Jarvis Neural + Native Fallback TTS ------------- */
   async function resolveNativeTtsLang(tts, requestedLang) {
     const preferred = requestedLang || 'id-ID';
     if (cachedNativeTtsLang && cachedNativeTtsLang.requested === preferred) {
@@ -470,7 +636,7 @@ export function createVoiceEngine(options = {}) {
           return lang;
         }
       } catch {
-        /* try next candidate */
+        /* try next */
       }
     }
 
@@ -486,6 +652,13 @@ export function createVoiceEngine(options = {}) {
     }
   }
 
+  function canUseGeminiJarvisVoice(s) {
+    if (s.ttsEngine === 'native') return false;
+    const key = String(s.apiKey || '').trim();
+    if (!key) return false;
+    return s.provider === 'gemini' || key.startsWith('AQ.') || key.startsWith('AIza');
+  }
+
   async function speak(text) {
     if (destroyed) return;
     const s = settings();
@@ -493,15 +666,45 @@ export function createVoiceEngine(options = {}) {
     const clean = stripMarkdown(text);
     if (!clean) return;
 
+    stopSpeaking();
+    const mySeq = ++speakSeq;
+
     const rate = clamp(Number(s.speechRate) || 1.04, 0.5, 2.0);
     const pitch = clamp(Number(s.speechPitch) || 1.0, 0.5, 2.0);
     const preferredLang = s.language || 'id-ID';
 
-    // 1. Native Android TextToSpeech plugin (works reliably inside Capacitor APK!)
+    // 1. PRIORITY: Realistic Jarvis Neural Voice via Gemini 3.8 Flash Lite TTS
+    if (canUseGeminiJarvisVoice(s)) {
+      try {
+        const synthRes = await synthesizeJarvisVoice({
+          apiKey: s.apiKey,
+          text: clean,
+          voiceName: s.jarvisVoice || 'Charon',
+          ttsModel: s.ttsModel || 'gemini-3.8-flash-lite-tts',
+          language: preferredLang,
+          apiBaseUrl: s.provider === 'gemini' ? s.apiBaseUrl : 'https://generativelanguage.googleapis.com/v1beta'
+        });
+
+        if (destroyed || mySeq !== speakSeq) return;
+
+        if (synthRes && synthRes.ok && synthRes.base64) {
+          const played = await playNeuralAudio(synthRes.mimeType, synthRes.base64, mySeq, rate);
+          if (state === 'speaking') setState('idle');
+          if (played) return;
+        }
+      } catch {
+        /* gracefully fall back to native offline TTS */
+      }
+    }
+
+    if (destroyed || mySeq !== speakSeq) return;
+
+    // 2. Fallback: Native Android TextToSpeech plugin (works 100% offline)
     const tts = nativeTts();
     if (tts) {
       try {
         const lang = await resolveNativeTtsLang(tts, preferredLang);
+        if (destroyed || mySeq !== speakSeq) return;
         setState('speaking');
         startSyntheticLevel(0.55);
         await tts.speak({
@@ -510,10 +713,10 @@ export function createVoiceEngine(options = {}) {
           rate,
           pitch,
           volume: 1.0,
-          queueStrategy: 0 // Flush previous
+          queueStrategy: 0
         });
       } catch {
-        /* fail silently if TTS engine busy/unavailable */
+        /* ignore */
       } finally {
         stopSyntheticLevel();
         if (state === 'speaking') setState('idle');
@@ -521,13 +724,12 @@ export function createVoiceEngine(options = {}) {
       return;
     }
 
-    // 2. Standard Web Speech Synthesis fallback (for Chrome/Safari PWA)
+    // 3. Fallback: Web Speech Synthesis (for Chrome/Safari PWA)
     const engine = webSynth();
     if (!engine || typeof window === 'undefined' || typeof window.SpeechSynthesisUtterance !== 'function') {
       return;
     }
 
-    stopSpeaking();
     await new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -561,11 +763,11 @@ export function createVoiceEngine(options = {}) {
   }
 
   function stopSpeaking() {
+    speakSeq += 1;
+    stopNeuralPlayback();
     stopSyntheticLevel();
     const tts = nativeTts();
-    if (tts) {
-      attempt(() => { const p = tts.stop(); if (p && p.catch) p.catch(() => {}); });
-    }
+    if (tts) attempt(() => { const p = tts.stop(); if (p && p.catch) p.catch(() => {}); });
     const engine = webSynth();
     if (engine) attempt(() => engine.cancel());
     if (state === 'speaking') setState('idle');
@@ -588,6 +790,7 @@ export function createVoiceEngine(options = {}) {
     isSttSupported: () => Boolean(nativeStt() || webSttCtor()),
     isTtsSupported: () =>
       Boolean(
+        canUseGeminiJarvisVoice(settings()) ||
         nativeTts() ||
         (webSynth() && typeof window !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function')
       ),

@@ -243,6 +243,31 @@
                   <p class="field-hint">Rentang 0.6× – 1.6×</p>
                 </div>
               </div>
+              <div class="field">
+                <label class="field-label" for="setting-ttsEngine">Mesin Suara Nurpii</label>
+                <select id="setting-ttsEngine" class="control" name="ttsEngine">
+                  <option value="gemini_jarvis" selected>Jarvis AI Neural (Gemini — Natural &amp; Berwibawa)</option>
+                  <option value="native">Android Offline Lokal (Tanpa Internet)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setting-jarvisVoice">Karakter Suara Jarvis</label>
+                <select id="setting-jarvisVoice" class="control" name="jarvisVoice">
+                  <option value="Charon" selected>Charon — Jarvis (Tenang, Dalam &amp; Berwibawa)</option>
+                  <option value="Orus">Orus — Tegas &amp; Presisi</option>
+                  <option value="Fenrir">Fenrir — Berat &amp; Sinematik</option>
+                  <option value="Alnilam">Alnilam — Ramah &amp; Natural</option>
+                  <option value="Puck">Puck — Cepat &amp; Enerjik</option>
+                </select>
+              </div>
+              <button id="btn-test-voice" class="btn accent btn-full" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                  <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+                </svg>
+                Tes Suara Jarvis Sekarang
+              </button>
               <label class="switch-row">
                 <span class="switch-copy">
                   <span class="switch-title">Suara Nurpii (TTS)</span>
@@ -339,7 +364,7 @@
               </div>
               <div class="field">
                 <label class="field-label" for="setting-model">Model</label>
-                <input id="setting-model" class="control" type="text" name="model" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" autocomplete="off" autocapitalize="off" spellcheck="false" />
+                <input id="setting-model" class="control" type="text" name="model" value="gemini-3.5-flash-lite" placeholder="gemini-3.5-flash-lite" autocomplete="off" autocapitalize="off" spellcheck="false" />
               </div>
               <p class="field-hint">100% langsung dari HP tanpa butuh laptop nyala. Mode Lokal jalan penuh offline; masukkan API key Gemini/Groq/DeepSeek untuk ngobrol bebas &amp; analisis foto kamera.</p>
             </section>
