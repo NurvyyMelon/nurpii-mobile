@@ -1231,15 +1231,30 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
         let durationMs = null;
         if (args.durationMs != null) {
           durationMs = Number(args.durationMs);
-        } else if (args.minutes != null) {
-          durationMs = Number(args.minutes) * 60000;
-        } else if (args.seconds != null) {
-          durationMs = Number(args.seconds) * 1000;
+        } else if (args.hours != null || args.minutes != null || args.seconds != null) {
+          const h = Number(args.hours || 0);
+          const m = Number(args.minutes || 0);
+          const s = Number(args.seconds || 0);
+          if (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s)) {
+            durationMs = h * 3600000 + m * 60000 + s * 1000;
+          }
         } else if (args.durationText != null) {
           durationMs = parseDurationMs(String(args.durationText));
         } else if (args.duration != null) {
           if (typeof args.duration === 'number' && Number.isFinite(args.duration)) {
-            durationMs = args.duration < 1000 ? args.duration * 60000 : args.duration;
+            const unitRaw = String(args.unit ?? args.units ?? '').trim().toLowerCase();
+            if (unitRaw && DURATION_UNITS[unitRaw]) {
+              durationMs = args.duration * DURATION_UNITS[unitRaw];
+            } else if (/^(detik|sec|second|seconds|s)$/.test(unitRaw)) {
+              durationMs = args.duration * 1000;
+            } else if (/^(menit|mnt|min|minute|minutes|m)$/.test(unitRaw)) {
+              durationMs = args.duration * 60000;
+            } else if (/^(jam|hr|hrs|hour|hours|h)$/.test(unitRaw)) {
+              durationMs = args.duration * 3600000;
+            } else {
+              // Bare numeric `duration` without unit: >= 1000 treated as ms, otherwise seconds (standard LLM convention).
+              durationMs = args.duration >= 1000 ? args.duration : args.duration * 1000;
+            }
           } else {
             durationMs = parseDurationMs(String(args.duration));
           }
@@ -1252,6 +1267,7 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
         }
 
         const label = String(args.label ?? args.name ?? 'Timer').trim() || 'Timer';
+        const replacePrev = Boolean(args.replace || args.cancelPrevious || args.ralat);
         const timer = {
           id: uid('tmr'),
           label,
@@ -1261,6 +1277,7 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
 
         mutateState(store, (draft) => {
           ensureCollections(draft);
+          if (replacePrev) draft.timers = [];
           draft.timers.push(timer);
         });
 
@@ -1268,7 +1285,7 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
         return ok(
           name,
           `Timer "${label}" berjalan selama ${formatDuration(durationMs)}. Berakhir pukul ${endClock}.`,
-          { timer }
+          { timer, replaced: replacePrev }
         );
       }
 

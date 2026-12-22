@@ -66,18 +66,18 @@ jobs:
       - name: Upload Nurpii.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nurpii-Android-APK-v1.2.1
+          name: Nurpii-Android-APK-v1.2.2
           path: Nurpii.apk
 
       - name: Publish Nurpii.apk to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.2.1"
+          TAG="v1.2.2"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Nurpii.apk --clobber
           else
             gh release create "$TAG" Nurpii.apk \
-              --title "Nurpii Mobile v1.2.1 (Fix Suara Jarvis Langsung Baca Pesan)" \
-              --notes "Fix v1.2.1: Menghapus prefix instruksi bahasa Inggris di Gemini Neural TTS sehingga Nurpii langsung membacakan jawaban dengan suara Charon/Jarvis yang bersih dan 3x lebih cepat."
+              --title "Nurpii Mobile v1.2.2 (Fix Akurasi Perintah AI & Timer Detik/Ralat)" \
+              --notes "Fix v1.2.2: Memperbaiki parsing durasi timer AI (detik tidak lagi keliru jadi menit), menambahkan skema parameter tool eksplisit + konteks timer aktif ke prompt Gemini, serta mendukung ralat/ganti timer (replace: true)."
           fi

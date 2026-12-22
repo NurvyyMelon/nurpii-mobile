@@ -308,3 +308,28 @@ test('Voice engine uses native Capacitor SpeechRecognition & TextToSpeech on And
     delete globalThis.window;
   }
 });
+
+test('start_timer honors seconds, duration+unit, combined units, and replace:true for corrections', async () => {
+  const store = createStore({ storage: makeMemoryStorage() });
+
+  // First: wrong 30-minute timer
+  const r1 = await executeTool('start_timer', { minutes: 30, label: 'Timer' }, store);
+  assert.equal(r1.ok, true);
+  assert.equal(store.getState().timers.length, 1);
+  assert.equal(store.getState().timers[0].durationMs, 30 * 60000);
+
+  // Correction with duration + unit: 'seconds' + replace: true -> MUST be 30 detik & replace old timer!
+  const r2 = await executeTool('start_timer', { duration: 30, unit: 'seconds', replace: true }, store);
+  assert.equal(r2.ok, true);
+  assert.equal(store.getState().timers.length, 1);
+  assert.equal(store.getState().timers[0].durationMs, 30000);
+  assert.match(r2.summary, /30 detik/);
+
+  // Bare numeric duration: 45 -> 45 detik (not 45 menit!)
+  const r3 = await executeTool('start_timer', { duration: 45, replace: true }, store);
+  assert.equal(store.getState().timers[0].durationMs, 45000);
+
+  // Combined minutes + seconds
+  const r4 = await executeTool('start_timer', { minutes: 1, seconds: 30, replace: true }, store);
+  assert.equal(store.getState().timers[0].durationMs, 90000);
+});

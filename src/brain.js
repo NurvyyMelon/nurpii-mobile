@@ -399,6 +399,9 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
       .slice(-20)
       .map((memory) => (memory && typeof memory.fact === 'string' ? `- ${memory.fact.trim()}` : ''))
       .filter(Boolean);
+    const activeTimers = (Array.isArray(snapshot.timers) ? snapshot.timers : [])
+      .filter((t) => t && Number.isFinite(t.endsAt) && t.endsAt > Date.now())
+      .map((t) => `- ${t.label || 'Timer'} (sisa ${Math.max(1, Math.round((t.endsAt - Date.now()) / 1000))} detik)`);
     let nowText = new Date().toISOString();
     try {
       nowText = new Intl.DateTimeFormat('id-ID', {
@@ -412,9 +415,28 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
       `Kamu adalah ${APP_NAME}, asisten AI pribadi bergaya futuristik yang tenang, cerdas, berwibawa, dan loyal seperti asisten di baju besi Iron Man — tetapi namamu selalu ${APP_NAME}.`,
       `Gaya bicara: ringkas, elegan, hangat, to the point (maksimal 2-3 kalimat pendek agar enak didengarkan lewat suara). Sapa pengguna sebagai "${settings.userName}". Jawab dalam Bahasa Indonesia kecuali diminta lain.`,
       `Waktu sekarang: ${nowText}.`,
+      activeTimers.length ? `Timer aktif sekarang:\n${activeTimers.join('\n')}` : 'Tidak ada timer aktif sekarang.',
       facts.length ? `Memori tentang pengguna:\n${facts.join('\n')}` : 'Belum ada memori tersimpan tentang pengguna.',
-      `Kalau pengguna minta aksi, balas HANYA dengan JSON valid tanpa teks lain, contoh:\n{"tool":"add_expense","params":{"amount":25000,"note":"kopi"},"reply":"Siap ${settings.userName}, sudah dicatat."}`,
-      `Tool yang tersedia: ${TOOL_NAMES.join(', ')}.`,
+      [
+        'Kalau pengguna meminta aksi tool, balas HANYA dengan 1 objek JSON valid tanpa teks tambahan di luar JSON:',
+        '{"tool":"nama_tool","params":{...},"reply":"Konfirmasi singkat untuk pengguna"}',
+        'Skema params WAJIB diikuti persis:',
+        '- start_timer: {"seconds":30,"minutes":0,"hours":0,"label":"Timer","replace":false} (PENTING: pakai "seconds" untuk detik, "minutes" untuk menit, "hours" untuk jam! Set "replace":true jika pengguna meralat/mengganti timer yang sedang jalan!)',
+        '- cancel_timer: {} (membatalkan semua timer aktif)',
+        '- add_expense: {"amount":25000,"note":"kopi","category":"makanan"}',
+        '- list_expenses: {"range":"today"|"week"|"month"|"all"}',
+        '- add_reminder: {"title":"kirim tugas","dueText":"jam 20:00"}',
+        '- list_reminders: {}',
+        '- add_note: {"content":"isi catatan","tags":["ide"]}',
+        '- list_notes: {"query":""}',
+        '- save_memory: {"fact":"fakta tentang pengguna"}',
+        '- list_memories: {}',
+        '- calculate: {"expression":"15% dari 250000"}',
+        '- daily_briefing: {}',
+        '- get_time: {}',
+        '- open_whatsapp: {"phone":"08123456789","message":"halo"}',
+        '- web_search: {"query":"kata kunci"}'
+      ].join('\n'),
       `Jangan pernah menyebut nama asisten lain; kamu selalu ${APP_NAME}. Jangan membocorkan API key atau data sensitif.`
     ].join('\n\n');
   }
