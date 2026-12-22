@@ -1,27 +1,25 @@
 /**
- * Nurpii Voice & Web Audio Engine — STT, wake word, TTS, mic levels, chimes.
- * Implements `createVoiceEngine(options)` from `contracts.js`. Pure ES module,
- * zero dependencies, Node-safe (browser APIs feature-detected). Failures go to
- * `onError`; no public method ever throws into the caller.
+ * Nurpii Mobile Voice & Audio Engine — Dual Native Android (Capacitor) + Web Speech API.
+ * On Android APK: uses real native `SpeechRecognition` & `TextToSpeech` Capacitor plugins
+ * (because Android System WebView lacks Web Speech API).
+ * On Web/PWA: falls back seamlessly to browser `SpeechRecognition` & `speechSynthesis`.
+ * Zero uncaught throws; safe in Node.js for unit tests.
  */
 
-const WAKE_VARIANTS = ['nurpii', 'nurpi', 'nurpy', 'nurphi', 'nerpi', 'norpi',
-  'halo nurpii', 'halo nurpi', 'halo nurpy', 'hey nurpii', 'hey nurpi', 'hey nurpy'];
+const WAKE_VARIANTS = [
+  'nurpii', 'nurpi', 'nurpy', 'nurphi', 'nerpi', 'norpi',
+  'halo nurpii', 'halo nurpi', 'halo nurpy', 'hey nurpii', 'hey nurpi', 'hey nurpy'
+];
 const WAKE_FILLERS = /^(?:tolong|coba|mohon|please|ya|dong|nih|sih|deh)\s+/i;
+
 const MSG = {
-  stt: 'Pengenalan suara tidak tersedia. Pakai Chrome atau Edge dan izinkan mikrofon ya Bos.',
-  busy: 'Mikrofon sedang dipakai aplikasi lain. Tutup lalu coba lagi ya Bos.',
-  wake: 'Mode kata kunci belum bisa aktif. Izinkan mikrofon di browser ya Bos.',
-  tts: 'Suara balasan belum bisa diputar di browser ini, Bos.'
+  stt: 'Pengenalan suara tidak tersedia di perangkat ini, Bos.',
+  perm: 'Izin mikrofon belum diberikan. Izinkan mikrofon di pengaturan aplikasi Nurpii ya Bos.',
+  noSpeech: 'Suara tidak terdengar jelas. Coba bicara lebih dekat ke mikrofon ya Bos.',
+  network: 'Pengenalan suara butuh koneksi internet atau paket bahasa offline Google Speech.',
+  tts: 'Suara balasan belum bisa diputar di perangkat ini, Bos.'
 };
-const STT_ERRORS = {
-  'not-allowed': 'Akses mikrofon ditolak. Izinkan mikrofon di pengaturan browser, lalu coba lagi ya Bos.',
-  'service-not-allowed': 'Layanan pengenalan suara diblokir. Izinkan mikrofon di pengaturan browser ya Bos.',
-  'audio-capture': 'Mikrofon tidak terdeteksi. Sambungkan mikrofon lalu coba lagi, Bos.',
-  'no-speech': 'Tidak ada suara yang terdeteksi. Coba bicara lebih dekat ke mikrofon ya Bos.',
-  network: 'Pengenalan suara butuh koneksi internet yang stabil, Bos.',
-  'language-not-supported': 'Bahasa pengenalan suara belum didukung di perangkat ini, Bos.'
-};
+
 const CHIMES = {
   wake: { type: 'sine', notes: [[880, 0, 0.1], [1318.51, 0.075, 0.16]] },
   ack: { type: 'sine', notes: [[1046.5, 0, 0.09]] },
@@ -33,11 +31,11 @@ const CHIMES = {
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const attempt = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
 const emit = (fn, ...args) => { if (typeof fn === 'function') attempt(() => fn(...args)); };
+
 const normalizeSpeech = (value) =>
   String(value ?? '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-/** Strip markdown so speech reads clean prose, never `**bold**`, links or URLs. */
-function stripMarkdown(text) {
+export function stripMarkdown(text) {
   return String(text ?? '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
@@ -53,7 +51,6 @@ function stripMarkdown(text) {
     .trim();
 }
 
-/** Locate a wake word (plus STT variants) and return any command spoken after it. */
 function findWakeWord(text, customWakeWord) {
   const norm = normalizeSpeech(text);
   if (!norm) return null;
@@ -73,308 +70,60 @@ function findWakeWord(text, customWakeWord) {
   return { matched: best.matched, command };
 }
 
+function getCapacitorPlugins() {
+  if (typeof window === 'undefined') return null;
+  const cap = window.Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) {
+    return null;
+  }
+  return cap.Plugins || null;
+}
+
 export function createVoiceEngine(options = {}) {
   const { getSettings, onTranscript, onWakeWord, onStateChange, onAudioLevel, onError } = options;
   const settings = () => attempt(() => (typeof getSettings === 'function' && getSettings()) || {}, {});
-  const sttCtor = () =>
+  const webSttCtor = () =>
     (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)) || null;
-  const synth = () => (typeof window !== 'undefined' && window.speechSynthesis) || null;
-  const fail = (message) => { emit(onError, message); return false; };
+  const webSynth = () => (typeof window !== 'undefined' && window.speechSynthesis) || null;
+  const nativeStt = () => getCapacitorPlugins()?.SpeechRecognition || null;
+  const nativeTts = () => getCapacitorPlugins()?.TextToSpeech || null;
 
   let destroyed = false;
   let state = 'idle';
   let listening = false;
   let wakeActive = false;
-  const setState = (next) => { if (state !== next) { state = next; emit(onStateChange, next); } };
+  let cachedNativeTtsLang = null;
+  let syntheticLevelTimer = null;
 
-  /* --------------------------------- STT -------------------------------- */
-  let activeRec = null;
-  let finalText = '';
-
-  function createRecognition(continuous) {
-    const Ctor = sttCtor();
-    const rec = Ctor ? attempt(() => new Ctor(), null) : null;
-    if (!rec) return null;
-    const s = settings();
-    attempt(() => {
-      rec.lang = s.language || 'id-ID';
-      rec.interimResults = true;
-      rec.continuous = Boolean(continuous);
-      rec.maxAlternatives = 1;
-    });
-    return rec;
-  }
-
-  function releaseRecognition(rec) {
-    if (!rec) return;
-    attempt(() => { rec.onresult = rec.onerror = rec.onend = null; });
-    attempt(() => (typeof rec.abort === 'function' ? rec.abort() : rec.stop()));
-  }
-
-  function handleSttError(event, isWake) {
-    const code = String((event && event.error) || '').toLowerCase();
-    if (!code || code === 'aborted') return;
-    emit(onError, STT_ERRORS[code] || 'Terjadi kendala saat mendengarkan. Coba lagi ya Bos.');
-    if (code !== 'not-allowed' && code !== 'service-not-allowed') return;
-    if (isWake) return stopWakeWordMode();
-    listening = false;
-    stopLevelMeter();
-    if (state === 'listening') setState('idle');
-  }
-
-  async function startListening() {
-    if (destroyed) return false;
-    if (!sttCtor()) return fail(MSG.stt);
-    if (wakeActive) stopWakeWordMode();
-    stopSpeaking();
-    stopListening();
-    const rec = createRecognition(false);
-    if (!rec) return fail(MSG.busy);
-    activeRec = rec;
-    listening = true;
-    finalText = '';
-    rec.onresult = (event) => {
-      if (activeRec !== rec) return;
-      const results = (event && event.results) || [];
-      let interim = '';
-      let finalPart = '';
-      for (let i = (event && event.resultIndex) || 0; i < results.length; i += 1) {
-        const result = results[i];
-        const chunk = (result && result[0] && result[0].transcript) || '';
-        if (result && result.isFinal) finalPart += chunk;
-        else interim += chunk;
-      }
-      if (finalPart) {
-        finalText = `${finalText} ${finalPart}`.trim();
-        emit(onTranscript, finalText, true);
-      } else if (interim) emit(onTranscript, `${finalText} ${interim}`.trim(), false);
-    };
-    rec.onerror = (event) => handleSttError(event, false);
-    rec.onend = () => {
-      if (activeRec === rec) activeRec = null;
-      if (!listening) return;
-      listening = false;
-      stopLevelMeter();
-      if (state === 'listening') setState('idle');
-    };
-    if (!attempt(() => { rec.start(); return true; }, false)) {
-      listening = false;
-      activeRec = null;
-      stopLevelMeter();
-      return fail(MSG.busy);
+  const setState = (next) => {
+    if (state !== next) {
+      state = next;
+      emit(onStateChange, next);
     }
-    setState('listening');
-    startLevelMeter();
-    return true;
+  };
+
+  /* --------------------------- Synthetic Pulse --------------------------- */
+  // Used during native Android STT/TTS so the Orb animates smoothly without
+  // opening a conflicting second AudioRecord stream on Xiaomi/Android hardware.
+  function startSyntheticLevel(intensity = 0.42) {
+    stopSyntheticLevel();
+    let phase = 0;
+    syntheticLevelTimer = setInterval(() => {
+      phase += 0.38;
+      const val = clamp(intensity * (0.55 + 0.45 * Math.sin(phase) + 0.18 * Math.sin(phase * 2.3)), 0.08, 0.92);
+      emit(onAudioLevel, Number(val.toFixed(3)));
+    }, 75);
   }
 
-  function stopListening() {
-    listening = false;
-    const rec = activeRec;
-    activeRec = null;
-    releaseRecognition(rec);
-    stopLevelMeter();
-    if (state === 'listening') setState('idle');
-  }
-
-  /* ------------------------------ Wake word ----------------------------- */
-  let wakeRec = null;
-  let wakeTimer = 0;
-  let wakeBackoff = 0;
-  let wakeCooldownUntil = 0;
-
-  function scheduleWakeRestart(explicitDelay) {
-    if (!wakeActive || destroyed) return;
-    if (wakeTimer) clearTimeout(wakeTimer);
-    const hasDelay = Number.isFinite(explicitDelay);
-    if (!hasDelay) wakeBackoff = Math.min(wakeBackoff + 1, 5);
-    const delay = hasDelay ? explicitDelay : Math.min(500 * 2 ** wakeBackoff, 6000);
-    wakeTimer = setTimeout(() => {
-      wakeTimer = 0;
-      if (wakeActive && !destroyed) launchWakeRecognition();
-    }, delay);
-  }
-
-  function launchWakeRecognition() {
-    if (!wakeActive || destroyed) return false;
-    const rec = createRecognition(true);
-    if (!rec) {
-      wakeActive = false;
-      return fail(MSG.wake);
+  function stopSyntheticLevel() {
+    if (syntheticLevelTimer) {
+      clearInterval(syntheticLevelTimer);
+      syntheticLevelTimer = null;
     }
-    wakeRec = rec;
-    rec.onresult = (event) => {
-      if (wakeRec !== rec || !wakeActive) return;
-      let text = '';
-      const results = (event && event.results) || [];
-      for (let i = (event && event.resultIndex) || 0; i < results.length; i += 1) {
-        if (results[i] && results[i][0]) text += ` ${results[i][0].transcript}`;
-      }
-      text = text.trim();
-      if (!text) return;
-      wakeBackoff = 0;
-      if (Date.now() < wakeCooldownUntil) return;
-      const hit = findWakeWord(text, settings().wakeWord);
-      if (!hit) return;
-      wakeCooldownUntil = Date.now() + 1800;
-      wakeRec = null;
-      releaseRecognition(rec);
-      playChime('wake');
-      emit(onWakeWord, hit.command);
-      scheduleWakeRestart(150);
-    };
-    rec.onerror = (event) => handleSttError(event, true);
-    rec.onend = () => {
-      if (wakeRec === rec) wakeRec = null;
-      scheduleWakeRestart();
-    };
-    if (!attempt(() => { rec.start(); return true; }, false) && wakeRec === rec) {
-      wakeRec = null;
-      scheduleWakeRestart();
-    }
-    return true;
+    emit(onAudioLevel, 0);
   }
 
-  async function startWakeWordMode() {
-    if (destroyed) return false;
-    if (!sttCtor()) return fail(MSG.wake);
-    if (wakeActive) return true;
-    stopListening();
-    wakeActive = true;
-    wakeBackoff = 0;
-    wakeCooldownUntil = 0;
-    if (!launchWakeRecognition()) return false;
-    setState('listening');
-    startLevelMeter();
-    return true;
-  }
-
-  function stopWakeWordMode() {
-    wakeActive = false;
-    wakeBackoff = 0;
-    wakeCooldownUntil = 0;
-    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
-    const rec = wakeRec;
-    wakeRec = null;
-    releaseRecognition(rec);
-    if (listening) return;
-    stopLevelMeter();
-    if (state === 'listening') setState('idle');
-  }
-
-  /* --------------------------------- TTS -------------------------------- */
-  let voices = [];
-  let voicesBound = false;
-  let speakSeq = 0;
-  let speechFinish = null;
-  let speechTimer = 0;
-
-  function refreshVoices() {
-    const engine = synth();
-    const list = engine ? attempt(() => engine.getVoices(), []) : [];
-    if (Array.isArray(list) && list.length) voices = list;
-  }
-
-  function bindVoices() {
-    const engine = synth();
-    if (!engine || voicesBound) return;
-    voicesBound = true;
-    refreshVoices();
-    attempt(() => {
-      if (typeof engine.addEventListener === 'function') engine.addEventListener('voiceschanged', refreshVoices);
-    });
-  }
-
-  function pickVoice(language) {
-    refreshVoices();
-    const target = String(language || 'id-ID').toLowerCase().replace(/_/g, '-');
-    const base = target.split('-')[0];
-    const score = (voice) => {
-      const lang = String(voice.lang || '').toLowerCase().replace(/_/g, '-');
-      const name = String(voice.name || '').toLowerCase();
-      let value = lang === target ? 100 : lang === base || lang.startsWith(`${base}-`) ? 40 : 0;
-      if (base === 'id' && (lang.startsWith('id') || name.includes('indonesia'))) value += 60;
-      return value + (voice.localService ? 3 : 0);
-    };
-    let best = null;
-    let bestScore = 0;
-    for (const voice of voices) {
-      const value = score(voice);
-      if (value > bestScore) { bestScore = value; best = voice; }
-    }
-    return best;
-  }
-
-  function speak(text) {
-    return new Promise((resolve) => {
-      const clean = stripMarkdown(text).slice(0, 1200);
-      if (!clean || destroyed) return resolve();
-      const engine = synth();
-      const UtteranceCtor = typeof window !== 'undefined' ? window.SpeechSynthesisUtterance : null;
-      if (!engine || typeof UtteranceCtor !== 'function') {
-        emit(onError, MSG.tts);
-        return resolve();
-      }
-      const s = settings();
-      if (s.voiceEnabled === false) return resolve();
-      stopSpeaking();
-      bindVoices();
-      const utter = attempt(() => new UtteranceCtor(clean), null);
-      if (!utter) return resolve();
-      const language = s.language || 'id-ID';
-      const rate = Number(s.speechRate);
-      const pitch = Number(s.speechPitch);
-      utter.lang = language;
-      utter.rate = clamp(Number.isFinite(rate) && rate > 0 ? rate : 1, 0.5, 2);
-      utter.pitch = clamp(Number.isFinite(pitch) ? pitch : 1, 0, 2);
-      const voice = pickVoice(language);
-      if (voice) utter.voice = voice;
-
-      const seq = ++speakSeq;
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (speechTimer) { clearTimeout(speechTimer); speechTimer = 0; }
-        if (speechFinish === finish) speechFinish = null;
-        if (state === 'speaking' && seq === speakSeq) setState('idle');
-        resolve();
-      };
-      utter.onend = finish;
-      utter.onerror = (event) => {
-        const code = String((event && event.error) || '').toLowerCase();
-        if (code && code !== 'interrupted' && code !== 'canceled') emit(onError, MSG.tts);
-        finish();
-      };
-      speechFinish = finish;
-      speechTimer = setTimeout(finish, clamp(clean.length * 90 + 4000, 6000, 60000));
-      setState('speaking');
-
-      // Chrome drops utterances queued in the same tick as cancel(), so defer.
-      setTimeout(() => {
-        if (destroyed || settled) return finish();
-        const started = attempt(() => {
-          if (engine.paused) engine.resume();
-          engine.speak(utter);
-          return true;
-        }, false);
-        if (!started) { emit(onError, MSG.tts); finish(); }
-      }, 30);
-    });
-  }
-
-  function stopSpeaking() {
-    speakSeq += 1;
-    if (speechTimer) { clearTimeout(speechTimer); speechTimer = 0; }
-    const engine = synth();
-    if (engine) attempt(() => engine.cancel());
-    const finish = speechFinish;
-    speechFinish = null;
-    if (finish) finish();
-    else if (state === 'speaking') setState('idle');
-  }
-
-  /* ------------------------------ Web Audio ----------------------------- */
+  /* --------------------------- Web Audio Chimes -------------------------- */
   let audioCtx = null;
   let micStream = null;
   let levelSource = null;
@@ -383,41 +132,15 @@ export function createVoiceEngine(options = {}) {
   let levelFrame = 0;
   let smoothedLevel = 0;
 
-  const raf = (cb) =>
-    typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 40);
-  const caf = (id) => {
-    if (!id) return;
-    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
-    else clearTimeout(id);
-  };
-  const releaseStream = (stream) => attempt(() => stream.getTracks().forEach((track) => track.stop()));
-
   function ensureAudioCtx() {
-    if (typeof window === 'undefined') return null;
+    if (destroyed || typeof window === 'undefined') return null;
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) return null;
-    audioCtx = attempt(() => {
-      if (!audioCtx || audioCtx.state === 'closed') audioCtx = new Ctor();
-      if (audioCtx.state === 'suspended') {
-        const resumed = audioCtx.resume();
-        if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {});
-      }
-      return audioCtx;
-    }, null);
+    if (!audioCtx) audioCtx = attempt(() => new Ctor(), null);
+    if (audioCtx && audioCtx.state === 'suspended') {
+      attempt(() => { const p = audioCtx.resume(); if (p && p.catch) p.catch(() => {}); });
+    }
     return audioCtx;
-  }
-
-  function tone(ctx, frequency, startAt, duration, type, peak) {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(frequency, startAt);
-    gain.gain.setValueAtTime(0.0001, startAt);
-    gain.gain.exponentialRampToValueAtTime(peak, startAt + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(startAt);
-    osc.stop(startAt + duration + 0.02);
   }
 
   function playChime(type) {
@@ -425,97 +148,449 @@ export function createVoiceEngine(options = {}) {
     const spec = CHIMES[type] || CHIMES.ack;
     const ctx = ensureAudioCtx();
     if (!ctx) return;
-    // Autoplay restrictions or a closed context simply stay silent.
     attempt(() => {
       const startAt = ctx.currentTime + 0.02;
-      for (const [frequency, offset, duration] of spec.notes) {
-        tone(ctx, frequency, startAt + offset, duration, spec.type, 0.055);
+      for (const [freq, offset, dur] of spec.notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = spec.type;
+        osc.frequency.setValueAtTime(freq, startAt + offset);
+        gain.gain.setValueAtTime(0.0001, startAt + offset);
+        gain.gain.exponentialRampToValueAtTime(0.06, startAt + offset + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(startAt + offset);
+        osc.stop(startAt + offset + dur + 0.02);
       }
     });
   }
 
-  function tickLevel() {
-    if (!analyser || !levelData) return;
-    analyser.getByteTimeDomainData(levelData);
-    let sum = 0;
-    let peak = 0;
-    for (let i = 0; i < levelData.length; i += 1) {
-      const sample = (levelData[i] - 128) / 128;
-      sum += sample * sample;
-      peak = Math.max(peak, Math.abs(sample));
+  function stopWebLevelMeter() {
+    if (levelFrame && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(levelFrame);
+      levelFrame = 0;
     }
-    const rms = Math.sqrt(sum / levelData.length);
-    const raw = clamp(rms * 3.4 + peak * 0.35, 0, 1);
-    smoothedLevel += (raw - smoothedLevel) * (raw > smoothedLevel ? 0.45 : 0.12);
-    emit(onAudioLevel, Number(smoothedLevel.toFixed(3)));
-    levelFrame = raf(tickLevel);
+    if (levelSource) { attempt(() => levelSource.disconnect()); levelSource = null; }
+    if (micStream) {
+      attempt(() => micStream.getTracks().forEach((t) => t.stop()));
+      micStream = null;
+    }
+    analyser = null;
+    levelData = null;
+    if (smoothedLevel > 0) { smoothedLevel = 0; emit(onAudioLevel, 0); }
   }
 
-  async function startLevelMeter() {
+  async function startWebLevelMeter() {
+    if (nativeStt()) return; // Never conflict with Android SpeechRecognizer hardware mic
     const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
     const ctx = ensureAudioCtx();
     if (!ctx || !media || typeof media.getUserMedia !== 'function') return;
     let stream = null;
     try {
       stream = await media.getUserMedia({ audio: true });
-      if (!stream || destroyed || (!listening && !wakeActive)) return releaseStream(stream);
+      if (!stream || destroyed || !listening) {
+        stream?.getTracks().forEach((t) => t.stop());
+        return;
+      }
       micStream = stream;
       levelSource = ctx.createMediaStreamSource(stream);
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.6;
       levelSource.connect(analyser);
       levelData = new Uint8Array(analyser.fftSize);
-      smoothedLevel = 0;
-      tickLevel();
+      const tick = () => {
+        if (!analyser || !levelData) return;
+        analyser.getByteTimeDomainData(levelData);
+        let sum = 0;
+        let peak = 0;
+        for (let i = 0; i < levelData.length; i++) {
+          const sample = (levelData[i] - 128) / 128;
+          sum += sample * sample;
+          peak = Math.max(peak, Math.abs(sample));
+        }
+        const rms = Math.sqrt(sum / levelData.length);
+        const raw = clamp(rms * 3.4 + peak * 0.35, 0, 1);
+        smoothedLevel += (raw - smoothedLevel) * (raw > smoothedLevel ? 0.45 : 0.12);
+        emit(onAudioLevel, Number(smoothedLevel.toFixed(3)));
+        if (typeof requestAnimationFrame === 'function') levelFrame = requestAnimationFrame(tick);
+      };
+      tick();
     } catch {
-      /* mic stream unavailable — SpeechRecognition still works */
-      if (stream) releaseStream(stream);
+      stream?.getTracks().forEach((t) => t.stop());
     }
   }
 
-  function stopLevelMeter() {
-    if (levelFrame) { caf(levelFrame); levelFrame = 0; }
-    if (levelSource) { attempt(() => levelSource.disconnect()); levelSource = null; }
-    if (micStream) { releaseStream(micStream); micStream = null; }
-    analyser = null;
-    levelData = null;
-    if (smoothedLevel > 0) { smoothedLevel = 0; emit(onAudioLevel, 0); }
+  /* ------------------------------ Native STT ----------------------------- */
+  async function startNativeListening() {
+    const sr = nativeStt();
+    if (!sr) return false;
+
+    try {
+      const avail = await sr.available();
+      if (!avail || !avail.available) {
+        emit(onError, 'Google Speech Recognition tidak aktif di HP ini. Aktifkan di Pengaturan → Bahasa & Masukan.');
+        return false;
+      }
+
+      let perm = await sr.checkPermissions();
+      if (perm?.speechRecognition !== 'granted') {
+        perm = await sr.requestPermissions();
+      }
+      if (perm?.speechRecognition !== 'granted') {
+        emit(onError, MSG.perm);
+        return false;
+      }
+
+      listening = true;
+      setState('listening');
+      startSyntheticLevel(0.45);
+
+      const s = settings();
+      const lang = s.language || 'id-ID';
+      // Run single-utterance mode (partialResults: false, popup: false) for maximum Android reliability.
+      sr.start({
+        language: lang,
+        maxResults: 3,
+        prompt: 'Nurpii mendengarkan…',
+        partialResults: false,
+        popup: false
+      })
+        .then((res) => {
+          listening = false;
+          stopSyntheticLevel();
+          setState('idle');
+          const matches = Array.isArray(res?.matches) ? res.matches : [];
+          const best = String(matches[0] || '').trim();
+          if (best) {
+            emit(onTranscript, best, true);
+          } else {
+            emit(onError, MSG.noSpeech);
+          }
+        })
+        .catch((err) => {
+          const wasListening = listening;
+          listening = false;
+          stopSyntheticLevel();
+          setState('idle');
+          if (!wasListening) return; // User manually cancelled
+          const raw = String(err?.message || err || '').toLowerCase();
+          if (raw.includes('permission')) emit(onError, MSG.perm);
+          else if (raw.includes('network')) emit(onError, MSG.network);
+          else if (raw.includes('no match') || raw.includes('no speech') || raw.includes('speech timeout')) {
+            emit(onError, MSG.noSpeech);
+          } else if (!raw.includes('client') && !raw.includes('cancel')) {
+            emit(onError, 'Kendala pengenalan suara. Coba ketuk inti lagi ya Bos.');
+          }
+        });
+
+      return true;
+    } catch {
+      listening = false;
+      stopSyntheticLevel();
+      setState('idle');
+      emit(onError, MSG.stt);
+      return false;
+    }
   }
 
-  /* ------------------------------ Lifecycle ----------------------------- */
+  /* ------------------------------- Web STT ------------------------------- */
+  let activeWebRec = null;
+  let wakeWebRec = null;
+  let wakeRestartTimer = null;
+
+  function releaseRec(rec) {
+    if (!rec) return;
+    attempt(() => { rec.onresult = rec.onerror = rec.onend = null; });
+    attempt(() => (typeof rec.abort === 'function' ? rec.abort() : rec.stop()));
+  }
+
+  async function startListening() {
+    if (destroyed) return false;
+    if (listening) return true;
+    stopSpeaking();
+
+    if (nativeStt()) {
+      return startNativeListening();
+    }
+
+    const Ctor = webSttCtor();
+    if (!Ctor) {
+      emit(onError, MSG.stt);
+      return false;
+    }
+
+    const rec = attempt(() => new Ctor(), null);
+    if (!rec) {
+      emit(onError, MSG.stt);
+      return false;
+    }
+
+    const s = settings();
+    let finalText = '';
+    attempt(() => {
+      rec.lang = s.language || 'id-ID';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+    });
+
+    rec.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex || 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const part = res[0]?.transcript || '';
+        if (res.isFinal) finalText += (finalText ? ' ' : '') + part.trim();
+        else interim += part;
+      }
+      const combined = (finalText + (interim ? ` ${interim}` : '')).trim();
+      if (combined) emit(onTranscript, combined, Boolean(finalText && !interim));
+    };
+
+    rec.onerror = (event) => {
+      const code = String(event?.error || '').toLowerCase();
+      if (code === 'not-allowed' || code === 'service-not-allowed') emit(onError, MSG.perm);
+      else if (code === 'no-speech') emit(onError, MSG.noSpeech);
+      else if (code === 'network') emit(onError, MSG.network);
+    };
+
+    rec.onend = () => {
+      const spoken = finalText.trim();
+      activeWebRec = null;
+      listening = false;
+      stopWebLevelMeter();
+      setState('idle');
+      if (spoken) emit(onTranscript, spoken, true);
+    };
+
+    activeWebRec = rec;
+    listening = true;
+    setState('listening');
+    try {
+      rec.start();
+      startWebLevelMeter();
+      return true;
+    } catch {
+      activeWebRec = null;
+      listening = false;
+      setState('idle');
+      emit(onError, MSG.stt);
+      return false;
+    }
+  }
+
+  function stopListening() {
+    listening = false;
+    stopSyntheticLevel();
+    stopWebLevelMeter();
+    const sr = nativeStt();
+    if (sr) {
+      attempt(() => { const p = sr.stop(); if (p && p.catch) p.catch(() => {}); });
+    }
+    if (activeWebRec) {
+      releaseRec(activeWebRec);
+      activeWebRec = null;
+    }
+    if (state === 'listening') setState('idle');
+  }
+
+  /* ------------------------------ Wake Word ------------------------------ */
+  async function startWakeWordMode() {
+    if (destroyed) return false;
+    // Continuous background wake-word via Web Speech is browser-only; on Android APK
+    // users tap the Orb/Mic directly to keep battery & mic clean.
+    if (nativeStt()) return false;
+    const Ctor = webSttCtor();
+    if (!Ctor) return false;
+    wakeActive = true;
+
+    const launch = () => {
+      if (!wakeActive || destroyed || listening) return;
+      const rec = attempt(() => new Ctor(), null);
+      if (!rec) return;
+      attempt(() => {
+        rec.lang = settings().language || 'id-ID';
+        rec.interimResults = true;
+        rec.continuous = true;
+      });
+      rec.onresult = (event) => {
+        for (let i = event.resultIndex || 0; i < event.results.length; i++) {
+          const text = event.results[i]?.[0]?.transcript || '';
+          const match = findWakeWord(text, settings().wakeWord);
+          if (match) {
+            emit(onWakeWord, match.command);
+            break;
+          }
+        }
+      };
+      rec.onerror = (event) => {
+        const code = String(event?.error || '').toLowerCase();
+        if (code === 'not-allowed' || code === 'service-not-allowed') stopWakeWordMode();
+      };
+      rec.onend = () => {
+        wakeWebRec = null;
+        if (wakeActive && !destroyed) {
+          clearTimeout(wakeRestartTimer);
+          wakeRestartTimer = setTimeout(launch, 650);
+        }
+      };
+      wakeWebRec = rec;
+      attempt(() => rec.start());
+    };
+    launch();
+    return true;
+  }
+
+  function stopWakeWordMode() {
+    wakeActive = false;
+    clearTimeout(wakeRestartTimer);
+    wakeRestartTimer = null;
+    if (wakeWebRec) {
+      releaseRec(wakeWebRec);
+      wakeWebRec = null;
+    }
+  }
+
+  /* --------------------------- Native & Web TTS -------------------------- */
+  async function resolveNativeTtsLang(tts, requestedLang) {
+    const preferred = requestedLang || 'id-ID';
+    if (cachedNativeTtsLang && cachedNativeTtsLang.requested === preferred) {
+      return cachedNativeTtsLang.resolved;
+    }
+
+    const candidates = preferred.toLowerCase().startsWith('id')
+      ? [preferred, 'id-ID', 'in-ID', 'en-US']
+      : [preferred, 'en-US', 'id-ID', 'in-ID'];
+
+    for (const lang of candidates) {
+      try {
+        const check = await tts.isLanguageSupported({ lang });
+        if (check && check.supported) {
+          cachedNativeTtsLang = { requested: preferred, resolved: lang };
+          return lang;
+        }
+      } catch {
+        /* try next candidate */
+      }
+    }
+
+    try {
+      const list = await tts.getSupportedLanguages();
+      const langs = Array.isArray(list?.languages) ? list.languages : [];
+      const indo = langs.find((l) => /^(id|in)[-_]/i.test(String(l)));
+      const fallback = indo || langs[0] || 'en-US';
+      cachedNativeTtsLang = { requested: preferred, resolved: fallback };
+      return fallback;
+    } catch {
+      return 'en-US';
+    }
+  }
+
+  async function speak(text) {
+    if (destroyed) return;
+    const s = settings();
+    if (s.voiceEnabled === false) return;
+    const clean = stripMarkdown(text);
+    if (!clean) return;
+
+    const rate = clamp(Number(s.speechRate) || 1.04, 0.5, 2.0);
+    const pitch = clamp(Number(s.speechPitch) || 1.0, 0.5, 2.0);
+    const preferredLang = s.language || 'id-ID';
+
+    // 1. Native Android TextToSpeech plugin (works reliably inside Capacitor APK!)
+    const tts = nativeTts();
+    if (tts) {
+      try {
+        const lang = await resolveNativeTtsLang(tts, preferredLang);
+        setState('speaking');
+        startSyntheticLevel(0.55);
+        await tts.speak({
+          text: clean.slice(0, 1200),
+          lang,
+          rate,
+          pitch,
+          volume: 1.0,
+          queueStrategy: 0 // Flush previous
+        });
+      } catch {
+        /* fail silently if TTS engine busy/unavailable */
+      } finally {
+        stopSyntheticLevel();
+        if (state === 'speaking') setState('idle');
+      }
+      return;
+    }
+
+    // 2. Standard Web Speech Synthesis fallback (for Chrome/Safari PWA)
+    const engine = webSynth();
+    if (!engine || typeof window === 'undefined' || typeof window.SpeechSynthesisUtterance !== 'function') {
+      return;
+    }
+
+    stopSpeaking();
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guardTimer);
+        if (state === 'speaking') setState('idle');
+        resolve();
+      };
+      const guardTimer = setTimeout(done, Math.max(8000, clean.length * 140));
+      try {
+        const utt = new window.SpeechSynthesisUtterance(clean);
+        utt.lang = preferredLang;
+        utt.rate = rate;
+        utt.pitch = pitch;
+        const voices = attempt(() => engine.getVoices(), []) || [];
+        const prefix = preferredLang.slice(0, 2).toLowerCase();
+        const picked =
+          voices.find((v) => String(v.lang || '').toLowerCase() === preferredLang.toLowerCase()) ||
+          voices.find((v) => String(v.lang || '').toLowerCase().startsWith(prefix));
+        if (picked) utt.voice = picked;
+        utt.onstart = () => setState('speaking');
+        utt.onend = done;
+        utt.onerror = done;
+        setState('speaking');
+        engine.speak(utt);
+      } catch {
+        done();
+      }
+    });
+  }
+
+  function stopSpeaking() {
+    stopSyntheticLevel();
+    const tts = nativeTts();
+    if (tts) {
+      attempt(() => { const p = tts.stop(); if (p && p.catch) p.catch(() => {}); });
+    }
+    const engine = webSynth();
+    if (engine) attempt(() => engine.cancel());
+    if (state === 'speaking') setState('idle');
+  }
+
   function destroy() {
     if (destroyed) return;
     destroyed = true;
     stopWakeWordMode();
     stopListening();
     stopSpeaking();
-    const engine = synth();
-    if (engine) {
-      attempt(() => engine.cancel());
-      if (voicesBound) {
-        attempt(() => {
-          if (typeof engine.removeEventListener === 'function') {
-            engine.removeEventListener('voiceschanged', refreshVoices);
-          }
-        });
-      }
-    }
-    voicesBound = false;
     if (audioCtx) {
-      attempt(() => {
-        const closed = audioCtx.close();
-        if (closed && typeof closed.catch === 'function') closed.catch(() => {});
-      });
+      attempt(() => { const p = audioCtx.close(); if (p && p.catch) p.catch(() => {}); });
       audioCtx = null;
     }
     state = 'idle';
   }
 
   return {
-    isSttSupported: () => Boolean(sttCtor()),
+    isSttSupported: () => Boolean(nativeStt() || webSttCtor()),
     isTtsSupported: () =>
-      Boolean(synth()) && typeof window !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function',
+      Boolean(
+        nativeTts() ||
+        (webSynth() && typeof window !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function')
+      ),
     startListening,
     stopListening,
     startWakeWordMode,

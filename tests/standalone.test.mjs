@@ -16,6 +16,7 @@ import { executeTool } from '../src/tools.js';
 import { createBrain } from '../src/brain.js';
 import { callDirectAI, redactSecrets } from '../src/direct-ai.js';
 import { isNativeAndroid, syncNativeAlarms } from '../src/native-bridge.js';
+import { createVoiceEngine } from '../src/voice.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -196,4 +197,59 @@ test('Generated PNG icons, WAV chime, and Capacitor www/ bundle exist and are va
   assert.match(html, /\.\/styles\.css/);
   assert.match(html, /\.\/src\/app\.js/);
   assert.doesNotMatch(html, /href="\/styles\.css"/);
+});
+
+test('Voice engine uses native Capacitor SpeechRecognition & TextToSpeech on Android (with in-ID fallback)', async () => {
+  let spokenArgs = null;
+  let capturedTranscript = '';
+  let capturedFinal = false;
+  const states = [];
+
+  globalThis.window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        SpeechRecognition: {
+          available: async () => ({ available: true }),
+          checkPermissions: async () => ({ speechRecognition: 'granted' }),
+          requestPermissions: async () => ({ speechRecognition: 'granted' }),
+          start: async () => ({ matches: ['catat beli kopi 25rb'] }),
+          stop: async () => {}
+        },
+        TextToSpeech: {
+          isLanguageSupported: async ({ lang }) => ({ supported: lang === 'in-ID' }),
+          getSupportedLanguages: async () => ({ languages: ['in-ID', 'en-US'] }),
+          speak: async (opts) => { spokenArgs = opts; },
+          stop: async () => {}
+        }
+      }
+    }
+  };
+
+  try {
+    const voice = createVoiceEngine({
+      getSettings: () => ({ language: 'id-ID', voiceEnabled: true, speechRate: 1.05, speechPitch: 1.0 }),
+      onTranscript: (text, isFinal) => { capturedTranscript = text; capturedFinal = isFinal; },
+      onStateChange: (s) => states.push(s)
+    });
+
+    assert.equal(voice.isSttSupported(), true);
+    assert.equal(voice.isTtsSupported(), true);
+
+    const started = await voice.startListening();
+    assert.equal(started, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(capturedTranscript, 'catat beli kopi 25rb');
+    assert.equal(capturedFinal, true);
+
+    await voice.speak('**Halo Bos!** Timer 5 menit aktif.');
+    assert.ok(spokenArgs);
+    assert.equal(spokenArgs.lang, 'in-ID');
+    assert.equal(spokenArgs.text, 'Halo Bos! Timer 5 menit aktif.');
+    assert.ok(states.includes('listening'));
+    assert.ok(states.includes('speaking'));
+    voice.destroy();
+  } finally {
+    delete globalThis.window;
+  }
 });

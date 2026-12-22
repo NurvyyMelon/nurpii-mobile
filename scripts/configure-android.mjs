@@ -109,11 +109,14 @@ async function patchAndroidManifest() {
     }
   }
 
-  // Required on Android 11+ so SpeechRecognition can discover Google Speech Services
+  // Required on Android 11+ so SpeechRecognition & TextToSpeech can discover Google Speech Services
   if (!xml.includes('android.speech.RecognitionService')) {
     const queriesBlock = `    <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>`;
     xml = xml.replace('</manifest>', `${queriesBlock}\n</manifest>`);
@@ -160,8 +163,8 @@ async function patchBuildGradle() {
   const gradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
   if (!(await exists(gradlePath))) return;
   let gradle = await fs.readFile(gradlePath, 'utf8');
-  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 1');
-  gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "1.0.0"');
+  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 2');
+  gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "1.1.0"');
 
   if (!gradle.includes('signingConfigs')) {
     const signingAndBuildTypes = `    signingConfigs {

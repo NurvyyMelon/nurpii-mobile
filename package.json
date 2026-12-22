@@ -1,6 +1,6 @@
 {
   "name": "nurpii-mobile",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Nurpii Mobile — Standalone Android APK & PWA AI Assistant (tanpa perlu laptop nyala)",
@@ -11,6 +11,8 @@
     "test": "node --test tests/standalone.test.mjs"
   },
   "dependencies": {
+    "@capacitor-community/speech-recognition": "^7.0.1",
+    "@capacitor-community/text-to-speech": "^6.1.0",
     "@capacitor/android": "^7.4.0",
     "@capacitor/core": "^7.4.0",
     "@capacitor/local-notifications": "^7.0.7"
