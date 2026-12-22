@@ -272,10 +272,6 @@ export async function synthesizeJarvisVoice({
   if (!cleanText) return { ok: false, error: 'Teks kosong.' };
 
   const base = normalizeBaseUrl('gemini', apiBaseUrl);
-  const langLabel = String(language || 'id-ID').toLowerCase().startsWith('en') ? 'English' : 'Indonesian';
-  const directorPrompt =
-    `Speak the following line in a calm, deep, composed, intelligent, futuristic AI butler tone like J.A.R.V.I.S. — ` +
-    `natural ${langLabel} pronunciation, smooth warm cadence, never robotic:\n${cleanText}`;
 
   const modelsToTry = [String(ttsModel || DEFAULT_TTS_MODEL).trim(), FALLBACK_TTS_MODEL]
     .filter((m, idx, arr) => m && arr.indexOf(m) === idx);
@@ -284,8 +280,9 @@ export async function synthesizeJarvisVoice({
 
   for (const model of modelsToTry) {
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+    // Send pure clean text only so the TTS model reads the exact reply without speaking any prompt prefix.
     const payload = {
-      contents: [{ parts: [{ text: directorPrompt }] }],
+      contents: [{ parts: [{ text: cleanText }] }],
       generationConfig: {
         responseModalities: ['AUDIO'],
         speechConfig: {

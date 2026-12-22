@@ -183,6 +183,7 @@ test('Jarvis Neural TTS calls gemini-3.8-flash-lite-tts with Charon and wrapPcmA
     });
     assert.equal(tts.ok, true);
     assert.match(reqUrl, /gemini-3\.8-flash-lite-tts:generateContent/);
+    assert.equal(reqBody.contents[0].parts[0].text, 'Halo Bos, sistem siap.');
     assert.equal(reqBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Charon');
 
     const wav = wrapPcmAsWav(new Uint8Array([0, 0, 1, 0]), 24000, 1);

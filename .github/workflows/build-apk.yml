@@ -66,18 +66,18 @@ jobs:
       - name: Upload Nurpii.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nurpii-Android-APK-v1.2.0
+          name: Nurpii-Android-APK-v1.2.1
           path: Nurpii.apk
 
       - name: Publish Nurpii.apk to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.2.0"
+          TAG="v1.2.1"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Nurpii.apk --clobber
           else
             gh release create "$TAG" Nurpii.apk \
-              --title "Nurpii Mobile v1.2.0 (Suara Jarvis AI Neural + Gemini 3.5 Flash Lite)" \
-              --notes "Update v1.2.0: Upgrade otak default ke Gemini 3.5 Flash Lite (auto-migrasi dari gemini-2.5-flash), menambahkan suara AI neural ala Jarvis via Gemini 3.8 Flash Lite TTS (pilihan karakter Charon/Orus/Fenrir/Alnilam/Puck dengan gelombang Orb real-time), tombol Tes Suara Jarvis di Pengaturan, serta proteksi sensor API key AQ.* & ekspor JSON aman."
+              --title "Nurpii Mobile v1.2.1 (Fix Suara Jarvis Langsung Baca Pesan)" \
+              --notes "Fix v1.2.1: Menghapus prefix instruksi bahasa Inggris di Gemini Neural TTS sehingga Nurpii langsung membacakan jawaban dengan suara Charon/Jarvis yang bersih dan 3x lebih cepat."
           fi

@@ -163,8 +163,8 @@ async function patchBuildGradle() {
   const gradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
   if (!(await exists(gradlePath))) return;
   let gradle = await fs.readFile(gradlePath, 'utf8');
-  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 3');
-  gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "1.2.0"');
+  gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 4');
+  gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "1.2.1"');
 
   if (!gradle.includes('signingConfigs')) {
     const signingAndBuildTypes = `    signingConfigs {
