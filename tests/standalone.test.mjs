@@ -1,0 +1,199 @@
+/**
+ * Nurpii Mobile Standalone Test Suite
+ * Verifies zero-laptop architecture: offline tools, direct Gemini/OpenAI-compat AI calls,
+ * secret redaction, native Android notification bridge, and generated www/ + icon/WAV assets.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { DEFAULT_SETTINGS, PROVIDER_PRESETS } from '../src/contracts.js';
+import { createStore } from '../src/storage.js';
+import { executeTool } from '../src/tools.js';
+import { createBrain } from '../src/brain.js';
+import { callDirectAI, redactSecrets } from '../src/direct-ai.js';
+import { isNativeAndroid, syncNativeAlarms } from '../src/native-bridge.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k)
+  };
+}
+
+test('Standalone defaults disable LAN server sync and provide direct AI presets', () => {
+  assert.equal(DEFAULT_SETTINGS.serverSyncEnabled, false);
+  assert.equal(DEFAULT_SETTINGS.provider, 'local');
+  assert.equal(DEFAULT_SETTINGS.nativeNotificationsEnabled, true);
+  assert.ok(PROVIDER_PRESETS.gemini.model.includes('gemini'));
+  assert.ok(PROVIDER_PRESETS.groq.apiBaseUrl.includes('groq.com'));
+  assert.ok(PROVIDER_PRESETS.openrouter.apiBaseUrl.includes('openrouter.ai'));
+});
+
+test('Offline brain works 100% standalone with zero network/laptop', async () => {
+  const store = createStore({ storage: makeMemoryStorage() });
+  const brain = createBrain({ store, executeTool });
+
+  const exp = await brain.processInput('catat beli es kopi 22rb');
+  assert.equal(exp.toolUsed, 'add_expense');
+  assert.equal(exp.usedProvider, 'local');
+  assert.equal(store.getState().expenses[0].amount, 22000);
+
+  const tmr = await brain.processInput('set timer 3 menit');
+  assert.equal(tmr.toolUsed, 'start_timer');
+  assert.equal(store.getState().timers.length, 1);
+
+  const id = await brain.processInput('siapa kamu');
+  assert.match(id.reply, /Nurpii/i);
+  assert.doesNotMatch(id.reply, /Jarvis/i);
+});
+
+test('Direct AI calls Gemini endpoint directly (no /api/chat proxy) and supports Vision', async () => {
+  let calledUrl = '';
+  let calledBody = null;
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      calledUrl = String(url);
+      calledBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Halo Bos, ini gambar kucing lucu!' }] } }]
+          })
+      };
+    };
+
+    const res = await callDirectAI({
+      provider: 'gemini',
+      apiKey: 'AIzaSyFakeTestKey1234567890',
+      model: 'gemini-2.5-flash',
+      systemPrompt: 'Kamu Nurpii',
+      messages: [{ role: 'user', content: 'Ini foto apa?' }],
+      imageDataUrl: 'data:image/jpeg;base64,AAAA'
+    });
+
+    assert.equal(res.ok, true);
+    assert.match(calledUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.equal(calledBody.contents[0].parts[1].inlineData.mimeType, 'image/jpeg');
+    assert.match(res.reply, /kucing lucu/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Direct AI calls Groq/OpenAI-compat directly and executes returned JSON tool call', async () => {
+  let calledUrl = '';
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      calledUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '{"tool":"add_note","params":{"content":"Bawa powerbank"},"reply":"Siap dicatat Bos!"}'
+                }
+              }
+            ]
+          })
+      };
+    };
+
+    const store = createStore({ storage: makeMemoryStorage() });
+    store.updateSettings({
+      provider: 'groq',
+      apiKey: 'gsk_test_secret_1234567890',
+      apiBaseUrl: 'https://api.groq.com/openai/v1',
+      model: 'llama-3.3-70b-versatile'
+    });
+
+    const brain = createBrain({ store, executeTool });
+    const out = await brain.processInput('tolong catetin jangan lupa powerbank');
+    assert.equal(calledUrl, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.equal(out.toolUsed, 'add_note');
+    assert.equal(store.getState().notes[0].content, 'Bawa powerbank');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Secret redaction strips Gemini, OpenAI, Groq keys and Bearer tokens', () => {
+  const sample = 'Error AIzaSySecretKey1234567890123 and gsk_secret1234567890 and Bearer tok_1234567890123';
+  const clean = redactSecrets(sample);
+  assert.doesNotMatch(clean, /AIzaSy/);
+  assert.doesNotMatch(clean, /gsk_/);
+  assert.doesNotMatch(clean, /tok_123456/);
+});
+
+test('Native Android bridge safely no-ops outside Capacitor and schedules timers/reminders when mocked', async () => {
+  assert.equal(isNativeAndroid(), false);
+  const noopRes = await syncNativeAlarms({ settings: DEFAULT_SETTINGS, timers: [], reminders: [] });
+  assert.equal(noopRes.ok, false);
+
+  // Simulate Capacitor Android runtime
+  let scheduledPayload = null;
+  globalThis.window = {
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        LocalNotifications: {
+          checkPermissions: async () => ({ display: 'granted' }),
+          getPending: async () => ({ notifications: [] }),
+          cancel: async () => {},
+          schedule: async (p) => { scheduledPayload = p; }
+        }
+      }
+    }
+  };
+  try {
+    assert.equal(isNativeAndroid(), true);
+    const future = Date.now() + 5 * 60 * 1000;
+    const res = await syncNativeAlarms({
+      settings: { ...DEFAULT_SETTINGS, nativeNotificationsEnabled: true, morningBriefingEnabled: true, morningBriefingTime: '07:30' },
+      timers: [{ id: 'tmr_1', label: 'Masak mie', durationMs: 300000, endsAt: future }],
+      reminders: [{ id: 'rem_1', title: 'Kirim tugas', dueAt: new Date(future + 60000).toISOString(), done: false }]
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.scheduled, 3); // 1 timer + 1 reminder + 1 morning briefing
+    assert.equal(scheduledPayload.notifications.length, 3);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('Generated PNG icons, WAV chime, and Capacitor www/ bundle exist and are valid', async () => {
+  const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const rel of [
+    'icons/icon-192.png',
+    'icons/icon-512.png',
+    'icons/icon-maskable-512.png',
+    'android-resources/ic_stat_nurpii.png',
+    'www/icons/icon-192.png'
+  ]) {
+    const buf = await fs.readFile(path.join(ROOT, rel));
+    assert.ok(buf.subarray(0, 8).equals(pngSig), `${rel} must be a valid PNG`);
+  }
+
+  const wav = await fs.readFile(path.join(ROOT, 'android-resources/nurpii_chime.wav'));
+  assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wav.subarray(8, 12).toString('ascii'), 'WAVE');
+
+  const html = await fs.readFile(path.join(ROOT, 'www/index.html'), 'utf8');
+  assert.match(html, /\.\/styles\.css/);
+  assert.match(html, /\.\/src\/app\.js/);
+  assert.doesNotMatch(html, /href="\/styles\.css"/);
+});

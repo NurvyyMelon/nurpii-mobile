@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#070B11" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="Nurpii — asisten suara pribadi bergaya HUD presisi: catat pengeluaran, pengingat, timer, catatan, memori, kamera vision, dan mode LLM." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Nurpii" />
+  <title>Nurpii — Personal AI Assistant</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- ============================ Top Bar ============================ -->
+    <header class="topbar">
+      <div id="status-pill" class="status-pill" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Online</span>
+      </div>
+      <span id="clock-readout" aria-label="Jam sekarang">00:00</span>
+      <div class="topbar-actions">
+        <button id="btn-tts-toggle" class="icon-btn" type="button" aria-label="Alihkan suara Nurpii" aria-pressed="true" title="Suara Nurpii">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+            <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+          </svg>
+        </button>
+        <button id="btn-camera" class="icon-btn" type="button" aria-label="Buka kamera vision" title="Kamera Vision">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1-1.6h4.6l1 1.6h1.2A2.5 2.5 0 0 1 20 8.5v7A2.5 2.5 0 0 1 17.5 18h-11A2.5 2.5 0 0 1 4 15.5v-7Z" />
+            <circle cx="12" cy="12" r="3.2" />
+          </svg>
+        </button>
+        <button id="btn-hub" class="icon-btn" type="button" aria-label="Buka Second Brain" aria-controls="hub-drawer" aria-expanded="false" title="Second Brain">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+            <path d="m3 12.5 9 5 9-5" />
+            <path d="m3 16.5 9 5 9-5" />
+          </svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" type="button" aria-label="Buka pengaturan" aria-controls="settings-modal" aria-expanded="false" title="Pengaturan">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h9" /><path d="M17 6h3" /><circle cx="15" cy="6" r="2" />
+            <path d="M4 12h3" /><path d="M11 12h9" /><circle cx="9" cy="12" r="2" />
+            <path d="M4 18h11" /><path d="M19 18h1" /><circle cx="17" cy="18" r="2" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- ====================== Core Stage + Feed ====================== -->
+    <main class="stage-main">
+      <section class="core-stage" aria-label="Inti Nurpii">
+        <div class="orb-wrap">
+          <button id="orb-trigger" class="orb-trigger" type="button" aria-label="Bicara dengan Nurpii">
+            <canvas id="nurpii-orb-canvas" aria-hidden="true"></canvas>
+          </button>
+        </div>
+        <p id="orb-state-label" class="orb-state-label" data-state="idle">Siaga</p>
+        <p id="live-transcript" class="live-transcript" aria-live="polite"></p>
+        <div id="active-timers-bar" class="active-timers-bar" aria-live="polite" aria-label="Timer aktif"></div>
+      </section>
+
+      <section class="chat-region" aria-label="Riwayat percakapan">
+        <div id="chat-feed" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Percakapan dengan Nurpii"></div>
+      </section>
+    </main>
+
+    <!-- ========================= Command Dock ========================= -->
+    <footer class="dock" aria-label="Perintah cepat">
+      <div id="quick-chips" role="group" aria-label="Aksi cepat">
+        <button type="button" class="chip" data-prompt="Briefing hari ini">Briefing hari ini</button>
+        <button type="button" class="chip" data-prompt="Catat beli kopi 25rb">Catat beli kopi 25rb</button>
+        <button type="button" class="chip" data-prompt="Set timer 5 menit">Set timer 5 menit</button>
+        <button type="button" class="chip" data-prompt="Lihat catatan">Lihat catatan</button>
+      </div>
+      <form id="command-form" autocomplete="off">
+        <div class="input-wrap">
+          <label class="sr-only" for="command-input">Perintah untuk Nurpii</label>
+          <input
+            id="command-input"
+            name="command"
+            type="text"
+            placeholder="Perintah atau tanya apa saja…"
+            enterkeyhint="send"
+            autocomplete="off"
+            autocapitalize="sentences"
+            spellcheck="false"
+          />
+        </div>
+        <button id="btn-mic" class="dock-btn" type="button" aria-label="Mulai mendengarkan" aria-pressed="false" title="Bicara">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+            <path d="M12 17.5V21" />
+            <path d="M8.5 21h7" />
+          </svg>
+        </button>
+        <button id="btn-send" class="dock-btn" type="submit" aria-label="Kirim perintah" title="Kirim">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 19V5" />
+            <path d="m6 11 6-6 6 6" />
+          </svg>
+        </button>
+      </form>
+    </footer>
+
+    <!-- ====================== Second Brain Drawer ====================== -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <aside id="hub-drawer" class="hub-drawer" role="dialog" aria-modal="true" aria-labelledby="hub-drawer-title" hidden>
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <header class="sheet-head">
+        <div class="sheet-titles">
+          <p class="eyebrow">Second Brain</p>
+          <h2 id="hub-drawer-title" class="sheet-title">Arsip Pribadi</h2>
+        </div>
+        <button id="btn-hub-close" class="icon-btn" type="button" aria-label="Tutup Second Brain">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 6l12 12" />
+            <path d="M18 6 6 18" />
+          </svg>
+        </button>
+      </header>
+      <div class="hub-tabs" role="tablist" aria-label="Kategori Second Brain">
+        <button type="button" class="hub-tab is-active" role="tab" id="hub-tab-expenses" aria-selected="true" aria-controls="hub-content" data-hub-tab="expenses">Pengeluaran</button>
+        <button type="button" class="hub-tab" role="tab" id="hub-tab-reminders" aria-selected="false" aria-controls="hub-content" data-hub-tab="reminders">Pengingat</button>
+        <button type="button" class="hub-tab" role="tab" id="hub-tab-notes" aria-selected="false" aria-controls="hub-content" data-hub-tab="notes">Catatan</button>
+        <button type="button" class="hub-tab" role="tab" id="hub-tab-memories" aria-selected="false" aria-controls="hub-content" data-hub-tab="memories">Memori</button>
+      </div>
+      <div id="hub-summary" class="hub-summary"></div>
+      <div id="hub-content" class="hub-content" role="tabpanel" aria-live="polite" tabindex="0"></div>
+    </aside>
+
+    <!-- ======================== Vision Modal ======================== -->
+    <div id="vision-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="vision-title" hidden>
+      <div class="sheet">
+        <div class="sheet-grip" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <div class="sheet-titles">
+            <p class="eyebrow">Nurpii Vision</p>
+            <h2 id="vision-title" class="sheet-title">Kamera Vision</h2>
+          </div>
+          <button id="btn-vision-close" class="icon-btn" type="button" aria-label="Tutup kamera vision">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 6l12 12" />
+              <path d="M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="vision-stage">
+            <video id="vision-video" playsinline autoplay muted></video>
+            <canvas id="vision-canvas" hidden></canvas>
+            <img id="vision-preview" alt="Pratinjau gambar untuk dianalisis Nurpii" hidden />
+            <div class="vision-reticle" aria-hidden="true"></div>
+          </div>
+          <input id="vision-file-input" class="sr-only" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true" />
+          <div class="vision-actions">
+            <button id="btn-vision-retake" class="btn ghost" type="button" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7" />
+                <path d="M3 4v5h5" />
+              </svg>
+              Ambil Ulang
+            </button>
+            <button id="btn-vision-capture" class="btn primary" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="8" />
+                <circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none" />
+              </svg>
+              Jepret
+            </button>
+          </div>
+          <div class="field">
+            <label class="field-label" for="vision-prompt-input">Tanya tentang gambar (opsional)</label>
+            <textarea id="vision-prompt-input" class="control" rows="2" placeholder="Contoh: Baca total di struk ini atau jelaskan isi papan tulis."></textarea>
+          </div>
+          <button id="btn-vision-send" class="btn accent btn-full" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5" />
+              <path d="m6 11 6-6 6 6" />
+            </svg>
+            Kirim ke Nurpii
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= Settings Modal ======================= -->
+    <div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+      <div class="sheet">
+        <div class="sheet-grip" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <div class="sheet-titles">
+            <p class="eyebrow">Sistem</p>
+            <h2 id="settings-title" class="sheet-title">Pengaturan</h2>
+          </div>
+          <button id="btn-settings-close" class="icon-btn" type="button" aria-label="Tutup pengaturan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 6l12 12" />
+              <path d="M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <form id="settings-form" class="settings-form" autocomplete="off">
+          <div class="sheet-body">
+
+            <section class="form-section" aria-label="Profil dan suara">
+              <h3 class="section-label">Profil &amp; Suara</h3>
+              <div class="field">
+                <label class="field-label" for="setting-userName">Nama panggilan</label>
+                <input id="setting-userName" class="control" type="text" name="userName" value="Bos" placeholder="Bos" maxlength="40" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setting-language">Bahasa</label>
+                <select id="setting-language" class="control" name="language">
+                  <option value="id-ID" selected>Bahasa Indonesia</option>
+                  <option value="en-US">English (US)</option>
+                </select>
+              </div>
+              <div class="field-grid">
+                <div class="field">
+                  <label class="field-label" for="setting-speechRate">Kecepatan suara</label>
+                  <input id="setting-speechRate" type="range" name="speechRate" min="0.6" max="1.6" step="0.02" value="1.04" />
+                  <p class="field-hint">Rentang 0.6× – 1.6×</p>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="setting-speechPitch">Nada suara</label>
+                  <input id="setting-speechPitch" type="range" name="speechPitch" min="0.6" max="1.6" step="0.02" value="1" />
+                  <p class="field-hint">Rentang 0.6× – 1.6×</p>
+                </div>
+              </div>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Suara Nurpii (TTS)</span>
+                  <span class="switch-desc">Nurpii membacakan jawaban dengan suara.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="voiceEnabled" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </section>
+
+            <section class="form-section" aria-label="Asisten dan sensor">
+              <h3 class="section-label">Asisten &amp; Sensor</h3>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Mode kata panggilan</span>
+                  <span class="switch-desc">Dengarkan kata panggilan saat Nurpii siaga.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="wakeWordEnabled" />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <div class="field">
+                <label class="field-label" for="setting-wakeWord">Kata panggilan</label>
+                <input id="setting-wakeWord" class="control" type="text" name="wakeWord" value="nurpii" placeholder="nurpii" maxlength="32" autocomplete="off" spellcheck="false" />
+              </div>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Getaran haptik</span>
+                  <span class="switch-desc">Umpan balik getar saat aksi berhasil atau gagal.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="hapticsEnabled" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Efek suara HUD</span>
+                  <span class="switch-desc">Chime singkat saat bangun, konfirmasi, dan selesai.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="soundEffectsEnabled" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Notifikasi Alarm Android</span>
+                  <span class="switch-desc">Timer &amp; pengingat tetap berbunyi meski aplikasi ditutup.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="nativeNotificationsEnabled" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title">Morning Briefing Otomatis</span>
+                  <span class="switch-desc">Sapaan pagi &amp; jadwal otomatis setiap hari.</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" name="morningBriefingEnabled" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+              <div class="field">
+                <label class="field-label" for="setting-morningBriefingTime">Jam Morning Briefing</label>
+                <input id="setting-morningBriefingTime" class="control" type="time" name="morningBriefingTime" value="07:30" />
+              </div>
+            </section>
+
+            <section class="form-section" aria-label="Otak AI">
+              <h3 class="section-label">Otak AI Direct (Tanpa Laptop)</h3>
+              <div class="field">
+                <label class="field-label" for="setting-provider">Penyedia AI</label>
+                <select id="setting-provider" class="control" name="provider">
+                  <option value="local" selected>Lokal Offline (Gratis, Tanpa Internet)</option>
+                  <option value="gemini">Google Gemini (Direct dari HP)</option>
+                  <option value="groq">Groq Cloud (Super Cepat)</option>
+                  <option value="openrouter">OpenRouter (Ada Model Gratis)</option>
+                  <option value="openai_compat">DeepSeek / OpenAI Compatible</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setting-apiKey">API Key</label>
+                <input id="setting-apiKey" class="control" type="password" name="apiKey" value="" placeholder="Opsional — tersimpan lokal di HP ini saja" autocomplete="new-password" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setting-apiBaseUrl">Base URL API</label>
+                <input id="setting-apiBaseUrl" class="control" type="text" name="apiBaseUrl" value="https://generativelanguage.googleapis.com/v1beta" placeholder="https://generativelanguage.googleapis.com/v1beta" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setting-model">Model</label>
+                <input id="setting-model" class="control" type="text" name="model" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" autocomplete="off" autocapitalize="off" spellcheck="false" />
+              </div>
+              <p class="field-hint">100% langsung dari HP tanpa butuh laptop nyala. Mode Lokal jalan penuh offline; masukkan API key Gemini/Groq/DeepSeek untuk ngobrol bebas &amp; analisis foto kamera.</p>
+            </section>
+
+            <section class="form-section" aria-label="Data dan privasi">
+              <h3 class="section-label">Data &amp; Privasi</h3>
+              <div class="data-actions">
+                <button id="btn-export-data" class="btn ghost" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 4v11" /><path d="m7.5 10.5 4.5 4.5 4.5-4.5" /><path d="M5 19h14" />
+                  </svg>
+                  Ekspor JSON
+                </button>
+                <button id="btn-import-data" class="btn ghost" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 16V5" /><path d="m7.5 9.5 4.5-4.5 4.5 4.5" /><path d="M5 19h14" />
+                  </svg>
+                  Impor JSON
+                </button>
+                <button id="btn-clear-chat" class="btn danger" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 7h16" /><path d="M9 7V5h6v2" /><path d="m6.5 7 .8 12h9.4l.8-12" />
+                  </svg>
+                  Hapus Riwayat Chat
+                </button>
+              </div>
+              <input id="import-file-input" class="sr-only" type="file" accept="application/json,.json" tabindex="-1" aria-hidden="true" />
+              <p class="field-hint">Semua data tersimpan lokal di perangkat ini. Ekspor cadangan sebelum berganti perangkat.</p>
+            </section>
+
+          </div>
+          <div class="sheet-foot">
+            <p id="settings-status" role="status" aria-live="polite"></p>
+            <button type="submit" class="btn primary btn-full">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m5 12.5 4.2 4.2L19 7" />
+              </svg>
+              Simpan Pengaturan
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ============================= Toast ============================= -->
+    <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+
+  </div>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "nurpii-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Nurpii Mobile — Standalone Android APK & PWA AI Assistant (tanpa perlu laptop nyala)",
+  "scripts": {
+    "generate:assets": "node scripts/generate-assets.mjs",
+    "prepare:www": "node scripts/prepare-www.mjs",
+    "configure:android": "node scripts/configure-android.mjs",
+    "test": "node --test tests/standalone.test.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/local-notifications": "^7.0.7"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.0"
+  }
+}

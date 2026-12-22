@@ -1,0 +1,19 @@
+{
+  "appId": "com.nurpii.assistant",
+  "appName": "Nurpii",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#070B11",
+    "adjustMarginsForEdgeToEdge": "force"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_nurpii",
+      "iconColor": "#22D3EE",
+      "sound": "nurpii_chime.wav"
+    }
+  }
+}

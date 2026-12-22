@@ -1,0 +1,83 @@
+name: Build Nurpii Standalone Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Capacitor dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate Nurpii icons & chime audio
+        run: npm run generate:assets
+
+      - name: Prepare standalone web bundle into www/
+        run: npm run prepare:www
+
+      - name: Add Capacitor Android project
+        run: npx cap add android
+
+      - name: Configure Android manifest, icons, chime & permissions
+        run: npm run configure:android
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Build APK (Signed Release if keystore secrets exist, else Debug APK)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > "$GITHUB_WORKSPACE/android/app/nurpii-release.p12"
+            export ANDROID_KEYSTORE_PATH="$GITHUB_WORKSPACE/android/app/nurpii-release.p12"
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../Nurpii.apk
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../Nurpii.apk
+          fi
+
+      - name: Upload Nurpii.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nurpii-Android-APK-v1.0.0
+          path: Nurpii.apk
+
+      - name: Publish Nurpii.apk to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Nurpii.apk --clobber
+          else
+            gh release create "$TAG" Nurpii.apk \
+              --title "Nurpii Mobile v1.0.0 (Standalone Android APK)" \
+              --notes "Nurpii Mobile v1.0.0 — Asisten suara pribadi standalone di HP tanpa perlu laptop nyala. Dilengkapi 20 tool offline, koneksi AI langsung (Gemini/Groq/OpenRouter/DeepSeek via CapacitorHttp), kamera vision, dan notifikasi alarm native Android."
+          fi
