@@ -45,7 +45,11 @@ const TOOL_LABELS = Object.freeze({
   daily_briefing: 'Briefing Harian',
   get_time: 'Waktu',
   open_whatsapp: 'WhatsApp',
-  web_search: 'Cari Web'
+  web_search: 'Cari Web',
+  update_settings: 'Pengaturan',
+  clear_chat: 'Bersihkan Chat',
+  open_hub: 'Second Brain',
+  open_camera: 'Kamera Vision'
 });
 
 const PROVIDER_BADGES = Object.freeze({
@@ -440,6 +444,21 @@ function boot() {
       if (result.actionUrl) {
         actionUrlByMsgId.set(assistantMsg.id, result.actionUrl);
         renderChatFeed();
+        try {
+          if (/^https?:\/\//i.test(result.actionUrl)) {
+            window.open(result.actionUrl, '_blank', 'noopener,noreferrer');
+          }
+        } catch {
+          /* link still clickable inside chat bubble */
+        }
+      }
+      if (result.uiAction) {
+        if (result.uiAction.type === 'open_hub') {
+          activeHubTab = result.uiAction.tab || 'expenses';
+          openHub();
+        } else if (result.uiAction.type === 'open_camera') {
+          openVisionModal();
+        }
       }
 
       voice.playChime('done');

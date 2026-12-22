@@ -66,18 +66,18 @@ jobs:
       - name: Upload Nurpii.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nurpii-Android-APK-v1.2.2
+          name: Nurpii-Android-APK-v1.3.0
           path: Nurpii.apk
 
       - name: Publish Nurpii.apk to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.2.2"
+          TAG="v1.3.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Nurpii.apk --clobber
           else
             gh release create "$TAG" Nurpii.apk \
-              --title "Nurpii Mobile v1.2.2 (Fix Akurasi Perintah AI & Timer Detik/Ralat)" \
-              --notes "Fix v1.2.2: Memperbaiki parsing durasi timer AI (detik tidak lagi keliru jadi menit), menambahkan skema parameter tool eksplisit + konteks timer aktif ke prompt Gemini, serta mendukung ralat/ganti timer (replace: true)."
+              --title "Nurpii Mobile v1.3.0 (Full Command Execution & Multi-Tool AI)" \
+              --notes "Update v1.3.0: Upgrade menyeluruh seluruh eksekusi perintah AI — fix dueText pada pengingat, aktifkan semua aksi hapus/ralat/selesai (pengeluaran, pengingat, catatan, memori, timer), dukungan multi-perintah dalam 1 kalimat, kontrol pengaturan & UI lewat suara (ganti nama/suara Jarvis, buka kamera/panel, bersihkan chat, auto-buka WA/Google), serta konteks state live lengkap untuk Gemini 3.5 Flash Lite."
           fi

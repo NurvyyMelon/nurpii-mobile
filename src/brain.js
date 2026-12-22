@@ -9,9 +9,13 @@ import { parseIndonesianAmount, parseDurationMs, parseReminderTime, safeEvaluate
 import { callDirectAI } from './direct-ai.js';
 
 const TOOL_NAMES = Object.freeze([
-  'add_expense', 'list_expenses', 'add_reminder', 'list_reminders', 'start_timer', 'cancel_timer',
-  'add_note', 'list_notes', 'save_memory', 'list_memories', 'calculate', 'daily_briefing',
-  'get_time', 'open_whatsapp', 'web_search'
+  'add_expense', 'list_expenses', 'delete_expense',
+  'add_reminder', 'list_reminders', 'toggle_reminder', 'delete_reminder',
+  'start_timer', 'cancel_timer',
+  'add_note', 'list_notes', 'delete_note',
+  'save_memory', 'list_memories', 'delete_memory',
+  'calculate', 'daily_briefing', 'get_time', 'open_whatsapp', 'web_search',
+  'update_settings', 'clear_chat', 'open_hub', 'open_camera'
 ]);
 const TOOL_SET = new Set(TOOL_NAMES);
 
@@ -243,11 +247,27 @@ function tryJsonObject(source) {
   try {
     const value = JSON.parse(source.trim());
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const reply = typeof value.reply === 'string' && value.reply.trim() ? value.reply.trim() : '';
+
+    // Support multi-tool plan: { tools: [{ tool, params }, ...], reply }
+    if (Array.isArray(value.tools) && value.tools.length) {
+      const actions = [];
+      for (const entry of value.tools) {
+        if (!entry || typeof entry !== 'object') continue;
+        const t = typeof entry.tool === 'string' ? entry.tool.trim() : '';
+        if (!TOOL_SET.has(t)) continue;
+        const p = entry.params && typeof entry.params === 'object' && !Array.isArray(entry.params) ? entry.params : {};
+        actions.push({ tool: t, params: p });
+      }
+      if (actions.length) {
+        return { tool: actions[0].tool, params: actions[0].params, actions, reply };
+      }
+    }
+
     const tool = typeof value.tool === 'string' ? value.tool.trim() : '';
     if (!TOOL_SET.has(tool)) return null;
     const params = value.params && typeof value.params === 'object' && !Array.isArray(value.params) ? value.params : {};
-    const reply = typeof value.reply === 'string' && value.reply.trim() ? value.reply.trim() : '';
-    return { tool, params, reply };
+    return { tool, params, actions: [{ tool, params }], reply };
   } catch {
     return null;
   }
@@ -349,25 +369,35 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
     return output.replace(/\b(?:sk|AIza)[-_A-Za-z0-9]{10,}\b/g, '***');
   }
 
-  function finish(reply, toolUsed, actionUrl, usedProvider, apiKey) {
+  function finish(reply, toolUsed, actionUrl, usedProvider, apiKey, uiAction = null) {
     const text = typeof reply === 'string' && reply.trim() ? reply.trim() : 'Aku belum punya jawaban untuk itu, Bos. Coba tulis perintah lain, ya.';
-    return { reply: sanitize(text, apiKey), toolUsed: toolUsed || null, actionUrl: actionUrl || null, usedProvider: usedProvider || 'local' };
+    return {
+      reply: sanitize(text, apiKey),
+      toolUsed: toolUsed || null,
+      actionUrl: actionUrl || null,
+      uiAction: uiAction || null,
+      usedProvider: usedProvider || 'local'
+    };
   }
 
   async function runTool(tool, params, onStatus) {
-    if (!toolRunner) return { summary: 'Mesin tool belum siap.', actionUrl: null };
+    if (!toolRunner) return { ok: false, summary: 'Mesin tool belum siap.', actionUrl: null, uiAction: null };
     safeStatus(onStatus, ORB_STATES.EXECUTING, tool);
     try {
       const result = await toolRunner(tool, params, store);
-      if (!result || typeof result !== 'object') return { summary: 'Selesai.', actionUrl: null };
+      if (!result || typeof result !== 'object') return { ok: true, summary: 'Selesai.', actionUrl: null, uiAction: null };
       const summary = typeof result.summary === 'string' && result.summary.trim() ? result.summary : 'Selesai.';
       const actionUrl =
         typeof result.actionUrl === 'string' && result.actionUrl
           ? result.actionUrl
           : result.data && typeof result.data.url === 'string' ? result.data.url : null;
-      return { summary, actionUrl };
+      const uiAction =
+        result.data && typeof result.data.uiAction === 'string'
+          ? { type: result.data.uiAction, tab: result.data.tab || null }
+          : null;
+      return { ok: result.ok !== false, summary, actionUrl, uiAction };
     } catch (error) {
-      return { summary: `Gagal menjalankan ${tool}: ${errorMessage(error)}`, actionUrl: null };
+      return { ok: false, summary: `Gagal menjalankan ${tool}: ${errorMessage(error)}`, actionUrl: null, uiAction: null };
     }
   }
 
@@ -399,9 +429,28 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
       .slice(-20)
       .map((memory) => (memory && typeof memory.fact === 'string' ? `- ${memory.fact.trim()}` : ''))
       .filter(Boolean);
+
+    const nowMs = Date.now();
     const activeTimers = (Array.isArray(snapshot.timers) ? snapshot.timers : [])
-      .filter((t) => t && Number.isFinite(t.endsAt) && t.endsAt > Date.now())
-      .map((t) => `- ${t.label || 'Timer'} (sisa ${Math.max(1, Math.round((t.endsAt - Date.now()) / 1000))} detik)`);
+      .filter((t) => t && Number.isFinite(t.endsAt) && t.endsAt > nowMs)
+      .map((t) => `- [${t.id}] ${t.label || 'Timer'} (sisa ${Math.max(1, Math.round((t.endsAt - nowMs) / 1000))} detik)`);
+
+    const expenses = Array.isArray(snapshot.expenses) ? snapshot.expenses : [];
+    const recentExpenses = expenses.slice(-5).map(
+      (e) => `- [${e.id}] Rp ${Number(e.amount || 0).toLocaleString('id-ID')} ${e.note || e.category || ''}`.trim()
+    );
+
+    const activeReminders = (Array.isArray(snapshot.reminders) ? snapshot.reminders : [])
+      .filter((r) => r && !r.done)
+      .slice(-6)
+      .map((r) => `- [${r.id}] ${r.title}${r.dueAt ? ` (${r.dueAt})` : ''}`);
+
+    const recentNotes = (Array.isArray(snapshot.notes) ? snapshot.notes : [])
+      .slice(-5)
+      .map((n) => `- [${n.id}] ${String(n.content || '').slice(0, 70)}`);
+
+    const currentSettings = snapshot && snapshot.settings ? snapshot.settings : {};
+
     let nowText = new Date().toISOString();
     try {
       nowText = new Intl.DateTimeFormat('id-ID', {
@@ -411,31 +460,49 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
     } catch {
       /* keep ISO fallback */
     }
+
     return [
       `Kamu adalah ${APP_NAME}, asisten AI pribadi bergaya futuristik yang tenang, cerdas, berwibawa, dan loyal seperti asisten di baju besi Iron Man — tetapi namamu selalu ${APP_NAME}.`,
       `Gaya bicara: ringkas, elegan, hangat, to the point (maksimal 2-3 kalimat pendek agar enak didengarkan lewat suara). Sapa pengguna sebagai "${settings.userName}". Jawab dalam Bahasa Indonesia kecuali diminta lain.`,
-      `Waktu sekarang: ${nowText}.`,
-      activeTimers.length ? `Timer aktif sekarang:\n${activeTimers.join('\n')}` : 'Tidak ada timer aktif sekarang.',
-      facts.length ? `Memori tentang pengguna:\n${facts.join('\n')}` : 'Belum ada memori tersimpan tentang pengguna.',
+      `Waktu sekarang: ${nowText}. Suara aktif: ${currentSettings.jarvisVoice || 'Charon'} (${currentSettings.voiceEnabled === false ? 'mati' : 'nyala'}).`,
+      activeTimers.length ? `Timer aktif:\n${activeTimers.join('\n')}` : 'Timer aktif: tidak ada.',
+      recentExpenses.length ? `Pengeluaran terakhir:\n${recentExpenses.join('\n')}` : 'Pengeluaran: belum ada.',
+      activeReminders.length ? `Pengingat aktif:\n${activeReminders.join('\n')}` : 'Pengingat aktif: tidak ada.',
+      recentNotes.length ? `Catatan terakhir:\n${recentNotes.join('\n')}` : 'Catatan: belum ada.',
+      facts.length ? `Memori tentang pengguna:\n${facts.join('\n')}` : 'Memori: belum ada.',
       [
-        'Kalau pengguna meminta aksi tool, balas HANYA dengan 1 objek JSON valid tanpa teks tambahan di luar JSON:',
-        '{"tool":"nama_tool","params":{...},"reply":"Konfirmasi singkat untuk pengguna"}',
-        'Skema params WAJIB diikuti persis:',
-        '- start_timer: {"seconds":30,"minutes":0,"hours":0,"label":"Timer","replace":false} (PENTING: pakai "seconds" untuk detik, "minutes" untuk menit, "hours" untuk jam! Set "replace":true jika pengguna meralat/mengganti timer yang sedang jalan!)',
-        '- cancel_timer: {} (membatalkan semua timer aktif)',
-        '- add_expense: {"amount":25000,"note":"kopi","category":"makanan"}',
+        'ATURAN EKSEKUSI PERINTAH (SANGAT PENTING):',
+        '1. Jika pengguna meminta aksi apa pun (catat, ubah, ralat, hapus, pasang timer/pengingat, hitung, briefing, buka panel/kamera/WA/Google, ubah nama/suara/pengaturan), WAJIB balas HANYA dengan JSON valid — JANGAN pernah mengaku sudah melakukan aksi lewat teks biasa tanpa JSON tool!',
+        '2. Format 1 aksi: {"tool":"nama_tool","params":{...}}',
+        '3. Format beberapa aksi sekaligus: {"tools":[{"tool":"...","params":{...}},{"tool":"...","params":{...}}]}',
+        '4. HANYA panggil tool yang secara eksplisit diminta di pesan TERAKHIR pengguna — JANGAN mengulang aksi dari pesan sebelumnya dan JANGAN menambahkan tool ekstra (seperti get_time) yang tidak diminta.',
+        '5. Untuk obrolan biasa/pertanyaan pengetahuan umum tanpa aksi, balas langsung dengan teks Bahasa Indonesia biasa (tanpa JSON).',
+        '',
+        'SKEMA PARAMS WAJIB DIIKUTI PERSIS:',
+        '- start_timer: {"seconds":30,"minutes":0,"hours":0,"label":"Timer","replace":false} (WAJIB pisahkan seconds/minutes/hours; set "replace":true jika pengguna meralat/mengganti timer yang sedang jalan!)',
+        '- cancel_timer: {} atau {"id":"..."}',
+        '- add_expense: {"amount":25000,"note":"kopi","category":"makanan","replace":false} (set "replace":true jika meralat pengeluaran terakhir)',
         '- list_expenses: {"range":"today"|"week"|"month"|"all"}',
-        '- add_reminder: {"title":"kirim tugas","dueText":"jam 20:00"}',
-        '- list_reminders: {}',
+        '- delete_expense: {"note":"kopi"} atau {"id":"..."} atau {"latest":true} atau {"all":true}',
+        '- add_reminder: {"title":"kirim tugas","dueText":"jam 20:00","replace":false} (atau "inMinutes":15 / "inHours":1)',
+        '- list_reminders: {"includeDone":false}',
+        '- toggle_reminder: {"title":"tugas","done":true} atau {"latest":true}',
+        '- delete_reminder: {"title":"tugas"} atau {"latest":true} atau {"all":true}',
         '- add_note: {"content":"isi catatan","tags":["ide"]}',
         '- list_notes: {"query":""}',
+        '- delete_note: {"query":"ide"} atau {"latest":true} atau {"all":true}',
         '- save_memory: {"fact":"fakta tentang pengguna"}',
         '- list_memories: {}',
+        '- delete_memory: {"query":"kucing"} atau {"latest":true} atau {"all":true}',
         '- calculate: {"expression":"15% dari 250000"}',
         '- daily_briefing: {}',
         '- get_time: {}',
         '- open_whatsapp: {"phone":"08123456789","message":"halo"}',
-        '- web_search: {"query":"kata kunci"}'
+        '- web_search: {"query":"kata kunci"}',
+        '- update_settings: {"userName":"Bos","jarvisVoice":"Charon"|"Orus"|"Fenrir"|"Alnilam"|"Puck","voiceEnabled":true,"morningBriefingTime":"07:30","morningBriefingEnabled":true,"language":"id-ID"|"en-US"}',
+        '- clear_chat: {}',
+        '- open_hub: {"tab":"expenses"|"reminders"|"notes"|"memories"}',
+        '- open_camera: {}'
       ].join('\n'),
       `Jangan pernah menyebut nama asisten lain; kamu selalu ${APP_NAME}. Jangan membocorkan API key atau data sensitif.`
     ].join('\n\n');
@@ -475,9 +542,24 @@ export function createBrain({ store, executeTool, chatEndpoint = '/api/chat' } =
     if (aiRes && aiRes.ok && typeof aiRes.reply === 'string' && aiRes.reply.trim()) {
       const call = extractToolCall(aiRes.reply);
       if (!call) return finish(aiRes.reply, null, null, settings.provider, settings.apiKey);
-      const result = await runTool(call.tool, call.params, onStatus);
-      const header = call.reply || call.prose;
-      return finish(header ? `${header}\n\n${result.summary}` : result.summary, call.tool, result.actionUrl, settings.provider, settings.apiKey);
+
+      const actions = Array.isArray(call.actions) && call.actions.length ? call.actions : [{ tool: call.tool, params: call.params }];
+      const summaries = [];
+      let lastActionUrl = null;
+      let lastUiAction = null;
+      let lastTool = actions[0].tool;
+
+      for (const act of actions) {
+        const result = await runTool(act.tool, act.params, onStatus);
+        lastTool = act.tool;
+        if (result.summary) summaries.push(result.summary);
+        if (result.actionUrl) lastActionUrl = result.actionUrl;
+        if (result.uiAction) lastUiAction = result.uiAction;
+      }
+
+      // Always speak the truthful factual summary from actual executed tools (never contradict the real outcome!)
+      const combinedSummary = summaries.join('\n');
+      return finish(combinedSummary, lastTool, lastActionUrl, settings.provider, settings.apiKey, lastUiAction);
     }
 
     const failure = aiRes && aiRes.error ? aiRes.error : 'respons AI tidak valid';

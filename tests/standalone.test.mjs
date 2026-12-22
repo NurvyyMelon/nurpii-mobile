@@ -333,3 +333,72 @@ test('start_timer honors seconds, duration+unit, combined units, and replace:tru
   const r4 = await executeTool('start_timer', { minutes: 1, seconds: 30, replace: true }, store);
   assert.equal(store.getState().timers[0].durationMs, 90000);
 });
+
+test('All tools support dueText reminders, replace/delete latest/all, settings updates, UI actions, and multi-tool plans', async () => {
+  const store = createStore({ storage: makeMemoryStorage() });
+
+  // add_reminder with dueText (previously broken!)
+  const rem = await executeTool(
+    'add_reminder',
+    { title: 'Kirim tugas', dueText: 'jam 21:00' },
+    store,
+    { now: new Date('2026-12-22T10:00:00+07:00') }
+  );
+  assert.equal(rem.ok, true);
+  assert.ok(store.getState().reminders[0].dueAt, 'dueText must produce a real dueAt timestamp');
+
+  // add_expense + replace + delete latest
+  await executeTool('add_expense', { amount: 25000, note: 'kopi' }, store);
+  await executeTool('add_expense', { amount: 35000, note: 'kopi susu', replace: true }, store);
+  assert.equal(store.getState().expenses.length, 1);
+  assert.equal(store.getState().expenses[0].amount, 35000);
+
+  await executeTool('delete_expense', { latest: true }, store);
+  assert.equal(store.getState().expenses.length, 0);
+
+  // update_settings
+  const upd = await executeTool(
+    'update_settings',
+    { userName: 'Tuan', jarvisVoice: 'Fenrir', morningBriefingTime: '6:30' },
+    store
+  );
+  assert.equal(upd.ok, true);
+  assert.equal(store.getState().settings.userName, 'Tuan');
+  assert.equal(store.getState().settings.jarvisVoice, 'Fenrir');
+  assert.equal(store.getState().settings.morningBriefingTime, '06:30');
+
+  // Multi-tool plan via brain
+  const origFetch = globalThis.fetch;
+  try {
+    store.updateSettings({ provider: 'gemini', apiKey: 'AQ.FakeTestKey1234567890' });
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      tools: [
+                        { tool: 'add_note', params: { content: 'Rapat besok', tags: ['kerja'] } },
+                        { tool: 'open_hub', params: { tab: 'notes' } }
+                      ]
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        })
+    });
+    const brain = createBrain({ store, executeTool });
+    const res = await brain.processInput('catat rapat besok lalu buka panel catatan');
+    assert.equal(store.getState().notes.length, 1);
+    assert.deepEqual(res.uiAction, { type: 'open_hub', tab: 'notes' });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

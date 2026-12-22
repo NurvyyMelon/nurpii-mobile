@@ -1001,6 +1001,7 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
           (typeof args.note === 'string' && args.note.trim()) ||
           (typeof args.catatan === 'string' && args.catatan.trim()) ||
           '';
+        const replacePrev = Boolean(args.replace || args.cancelPrevious || args.ralat);
         const expense = {
           id: uid('exp'),
           amount,
@@ -1011,6 +1012,9 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
 
         mutateState(store, (draft) => {
           ensureCollections(draft);
+          if (replacePrev && draft.expenses.length) {
+            draft.expenses.pop();
+          }
           draft.expenses.push(expense);
         });
 
@@ -1078,8 +1082,18 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
       case 'delete_expense': {
         const state = readState(store);
         const expenses = Array.isArray(state.expenses) ? state.expenses : [];
+        if (args.all === true) {
+          if (!expenses.length) return ok(name, 'Belum ada pengeluaran untuk dihapus.', { deletedCount: 0 });
+          const count = expenses.length;
+          mutateState(store, (draft) => {
+            ensureCollections(draft);
+            draft.expenses = [];
+          });
+          return ok(name, `Semua catatan pengeluaran dihapus (${count} item).`, { deletedCount: count });
+        }
+
         const id = typeof args.id === 'string' ? args.id : '';
-        const noteQuery = typeof args.note === 'string' ? args.note.toLowerCase().trim() : '';
+        const noteQuery = String(args.note ?? args.query ?? args.category ?? '').toLowerCase().trim();
 
         let target = id ? expenses.find((item) => item.id === id) || null : null;
         if (!target && noteQuery) {
@@ -1087,7 +1101,14 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
             expenses
               .slice()
               .reverse()
-              .find((item) => String(item.note || '').toLowerCase().includes(noteQuery)) || null;
+              .find(
+                (item) =>
+                  String(item.note || '').toLowerCase().includes(noteQuery) ||
+                  String(item.category || '').toLowerCase().includes(noteQuery)
+              ) || null;
+        }
+        if (!target && (args.latest === true || (!id && !noteQuery)) && expenses.length) {
+          target = expenses[expenses.length - 1];
         }
         if (!target) {
           return fail(name, 'Pengeluaran tidak ditemukan. Cek daftar pengeluaran dulu, ya.');
@@ -1104,27 +1125,35 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
 
       /* ---------------------------- reminders -------------------------- */
       case 'add_reminder': {
-        const title = String(args.title ?? args.text ?? args.reminder ?? '').trim();
+        const title = String(args.title ?? args.text ?? args.reminder ?? args.note ?? '').trim();
         if (!title) return fail(name, 'Judul pengingat belum diisi.');
 
         let due = null;
-        const dueInput = args.dueAt ?? args.when ?? args.at ?? args.due;
-        if (dueInput != null) due = toDate(dueInput, now);
+        const dueInput =
+          args.dueText ??
+          args.due_text ??
+          args.dueAt ??
+          args.due_at ??
+          args.when ??
+          args.at ??
+          args.due ??
+          args.date;
+        if (dueInput != null && String(dueInput).trim()) due = toDate(dueInput, now);
 
         if (!due && args.durationText != null) {
           const ms = parseDurationMs(String(args.durationText));
           if (ms) due = new Date(now.getTime() + ms);
         }
-        if (!due && args.inMinutes != null) {
-          const minutes = Number(args.inMinutes);
-          if (Number.isFinite(minutes) && minutes > 0) due = new Date(now.getTime() + minutes * 60000);
-        }
-        if (!due && args.inHours != null) {
-          const hours = Number(args.inHours);
-          if (Number.isFinite(hours) && hours > 0) due = new Date(now.getTime() + hours * 3600000);
+        if (!due && (args.inSeconds != null || args.inMinutes != null || args.inHours != null)) {
+          const sec = Number(args.inSeconds || 0);
+          const min = Number(args.inMinutes || 0);
+          const hrs = Number(args.inHours || 0);
+          const totalMs = sec * 1000 + min * 60000 + hrs * 3600000;
+          if (Number.isFinite(totalMs) && totalMs > 0) due = new Date(now.getTime() + totalMs);
         }
         if (!due && typeof args.time === 'string') due = parseReminderTime(args.time, now);
 
+        const replacePrev = Boolean(args.replace || args.cancelPrevious || args.ralat);
         const reminder = {
           id: uid('rem'),
           title,
@@ -1135,6 +1164,7 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
 
         mutateState(store, (draft) => {
           ensureCollections(draft);
+          if (replacePrev && draft.reminders.length) draft.reminders.pop();
           draft.reminders.push(reminder);
         });
 
@@ -1182,12 +1212,15 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
         const state = readState(store);
         const reminders = Array.isArray(state.reminders) ? state.reminders : [];
         const id = typeof args.id === 'string' ? args.id : '';
-        const titleQuery = typeof args.title === 'string' ? args.title.toLowerCase().trim() : '';
-        const target =
+        const titleQuery = String(args.title ?? args.query ?? '').toLowerCase().trim();
+        let target =
           (id ? reminders.find((item) => item.id === id) : null) ||
           (titleQuery
-            ? reminders.find((item) => String(item.title || '').toLowerCase().includes(titleQuery))
+            ? reminders.slice().reverse().find((item) => String(item.title || '').toLowerCase().includes(titleQuery))
             : null);
+        if (!target && (args.latest === true || (!id && !titleQuery)) && reminders.length) {
+          target = reminders[reminders.length - 1];
+        }
 
         if (!target) return fail(name, 'Pengingat tidak ditemukan.');
 
@@ -1208,13 +1241,25 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
       case 'delete_reminder': {
         const state = readState(store);
         const reminders = Array.isArray(state.reminders) ? state.reminders : [];
+        if (args.all === true) {
+          if (!reminders.length) return ok(name, 'Tidak ada pengingat untuk dihapus.', { deletedCount: 0 });
+          const count = reminders.length;
+          mutateState(store, (draft) => {
+            ensureCollections(draft);
+            draft.reminders = [];
+          });
+          return ok(name, `Semua pengingat dihapus (${count} item).`, { deletedCount: count });
+        }
         const id = typeof args.id === 'string' ? args.id : '';
-        const titleQuery = typeof args.title === 'string' ? args.title.toLowerCase().trim() : '';
-        const target =
+        const titleQuery = String(args.title ?? args.query ?? '').toLowerCase().trim();
+        let target =
           (id ? reminders.find((item) => item.id === id) : null) ||
           (titleQuery
-            ? reminders.find((item) => String(item.title || '').toLowerCase().includes(titleQuery))
+            ? reminders.slice().reverse().find((item) => String(item.title || '').toLowerCase().includes(titleQuery))
             : null);
+        if (!target && (args.latest === true || (!id && !titleQuery)) && reminders.length) {
+          target = reminders[reminders.length - 1];
+        }
 
         if (!target) return fail(name, 'Pengingat tidak ditemukan.');
 
@@ -1365,9 +1410,18 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
       case 'delete_note': {
         const state = readState(store);
         const notes = Array.isArray(state.notes) ? state.notes : [];
+        if (args.all === true) {
+          if (!notes.length) return ok(name, 'Belum ada catatan untuk dihapus.', { deletedCount: 0 });
+          const count = notes.length;
+          mutateState(store, (draft) => {
+            ensureCollections(draft);
+            draft.notes = [];
+          });
+          return ok(name, `Semua catatan dihapus (${count} item).`, { deletedCount: count });
+        }
         const id = typeof args.id === 'string' ? args.id : '';
         const query = String(args.query ?? args.content ?? '').toLowerCase().trim();
-        const target =
+        let target =
           (id ? notes.find((item) => item.id === id) : null) ||
           (query
             ? notes
@@ -1375,6 +1429,9 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
                 .reverse()
                 .find((item) => String(item.content || '').toLowerCase().includes(query))
             : null);
+        if (!target && (args.latest === true || (!id && !query)) && notes.length) {
+          target = notes[notes.length - 1];
+        }
 
         if (!target) return fail(name, 'Catatan tidak ditemukan.');
 
@@ -1432,13 +1489,25 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
       case 'delete_memory': {
         const state = readState(store);
         const memories = Array.isArray(state.memories) ? state.memories : [];
+        if (args.all === true) {
+          if (!memories.length) return ok(name, 'Belum ada memori untuk dihapus.', { deletedCount: 0 });
+          const count = memories.length;
+          mutateState(store, (draft) => {
+            ensureCollections(draft);
+            draft.memories = [];
+          });
+          return ok(name, `Semua memori dihapus (${count} item).`, { deletedCount: count });
+        }
         const id = typeof args.id === 'string' ? args.id : '';
         const query = String(args.fact ?? args.query ?? '').toLowerCase().trim();
-        const target =
+        let target =
           (id ? memories.find((item) => item.id === id) : null) ||
           (query
-            ? memories.find((item) => String(item.fact || '').toLowerCase().includes(query))
+            ? memories.slice().reverse().find((item) => String(item.fact || '').toLowerCase().includes(query))
             : null);
+        if (!target && (args.latest === true || (!id && !query)) && memories.length) {
+          target = memories[memories.length - 1];
+        }
 
         if (!target) return fail(name, 'Memori tidak ditemukan.');
 
@@ -1448,6 +1517,112 @@ export async function executeTool(toolName, params = {}, store, context = {}) {
         });
 
         return ok(name, `Memori "${target.fact}" dihapus.`, { deleted: target });
+      }
+
+      /* ------------------------ app controls --------------------------- */
+      case 'update_settings': {
+        const ALLOWED_VOICES = new Set(['Charon', 'Orus', 'Fenrir', 'Alnilam', 'Puck']);
+        const patch = {};
+        const changes = [];
+
+        if (typeof args.userName === 'string' && args.userName.trim()) {
+          patch.userName = args.userName.trim().slice(0, 40);
+          changes.push(`nama panggilan jadi "${patch.userName}"`);
+        }
+        if (typeof args.voiceEnabled === 'boolean') {
+          patch.voiceEnabled = args.voiceEnabled;
+          changes.push(args.voiceEnabled ? 'suara diaktifkan' : 'suara dimatikan');
+        }
+        if (typeof args.jarvisVoice === 'string' && args.jarvisVoice.trim()) {
+          const matched = [...ALLOWED_VOICES].find(
+            (v) => v.toLowerCase() === args.jarvisVoice.trim().toLowerCase()
+          );
+          if (matched) {
+            patch.jarvisVoice = matched;
+            patch.ttsEngine = 'gemini_jarvis';
+            changes.push(`karakter suara jadi ${matched}`);
+          }
+        }
+        if (args.ttsEngine === 'gemini_jarvis' || args.ttsEngine === 'native') {
+          patch.ttsEngine = args.ttsEngine;
+          changes.push(`mesin suara jadi ${args.ttsEngine === 'gemini_jarvis' ? 'Jarvis AI' : 'Android Offline'}`);
+        }
+        if (typeof args.language === 'string' && /^(id-ID|en-US)$/i.test(args.language.trim())) {
+          patch.language = args.language.trim().toLowerCase().startsWith('en') ? 'en-US' : 'id-ID';
+          changes.push(`bahasa jadi ${patch.language}`);
+        }
+        if (typeof args.morningBriefingEnabled === 'boolean') {
+          patch.morningBriefingEnabled = args.morningBriefingEnabled;
+          changes.push(args.morningBriefingEnabled ? 'morning briefing aktif' : 'morning briefing dimatikan');
+        }
+        if (typeof args.morningBriefingTime === 'string' && /^\d{1,2}:\d{2}$/.test(args.morningBriefingTime.trim())) {
+          const [h, m] = args.morningBriefingTime.trim().split(':');
+          patch.morningBriefingTime = `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+          patch.morningBriefingEnabled = true;
+          changes.push(`jam morning briefing jadi ${patch.morningBriefingTime}`);
+        }
+        if (typeof args.hapticsEnabled === 'boolean') {
+          patch.hapticsEnabled = args.hapticsEnabled;
+          changes.push(args.hapticsEnabled ? 'getaran aktif' : 'getaran dimatikan');
+        }
+        if (typeof args.soundEffectsEnabled === 'boolean') {
+          patch.soundEffectsEnabled = args.soundEffectsEnabled;
+          changes.push(args.soundEffectsEnabled ? 'efek suara HUD aktif' : 'efek suara HUD dimatikan');
+        }
+
+        if (!changes.length) {
+          return fail(name, 'Tidak ada pengaturan valid yang diubah.');
+        }
+
+        if (store && typeof store.updateSettings === 'function') {
+          store.updateSettings(patch);
+        } else {
+          mutateState(store, (draft) => {
+            draft.settings = { ...(draft.settings || {}), ...patch };
+          });
+        }
+        return ok(name, `Pengaturan diperbarui: ${changes.join(', ')}.`, { patch });
+      }
+
+      case 'clear_chat': {
+        if (store && typeof store.clearMessages === 'function') {
+          store.clearMessages();
+        } else {
+          mutateState(store, (draft) => {
+            draft.messages = [];
+          });
+        }
+        return ok(name, 'Riwayat percakapan sudah dibersihkan.', { cleared: true });
+      }
+
+      case 'open_hub': {
+        const rawTab = String(args.tab ?? args.section ?? 'expenses').toLowerCase().trim();
+        const tabMap = {
+          pengeluaran: 'expenses',
+          expense: 'expenses',
+          expenses: 'expenses',
+          pengingat: 'reminders',
+          reminder: 'reminders',
+          reminders: 'reminders',
+          catatan: 'notes',
+          note: 'notes',
+          notes: 'notes',
+          memori: 'memories',
+          memory: 'memories',
+          memories: 'memories'
+        };
+        const tab = tabMap[rawTab] || 'expenses';
+        const labelMap = {
+          expenses: 'Pengeluaran',
+          reminders: 'Pengingat',
+          notes: 'Catatan',
+          memories: 'Memori'
+        };
+        return ok(name, `Membuka panel ${labelMap[tab]}.`, { uiAction: 'open_hub', tab });
+      }
+
+      case 'open_camera': {
+        return ok(name, 'Membuka kamera Nurpii Vision.', { uiAction: 'open_camera' });
       }
 
       /* ---------------------------- utilities -------------------------- */
